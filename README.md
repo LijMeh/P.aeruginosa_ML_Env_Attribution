@@ -55,3 +55,7 @@ Python 3, R, and the command-line tools named in the stage READMEs (Bakta, Check
 Free to use, modify and share for academic, non-profit purposes with attribution (cite the associated publication). No commercial use. See `LICENSE`.
 
 The software is released for academic, non-profit use under the terms of `LICENSE`; no patent rights are granted. For commercial licensing enquiries, contact the corresponding author.
+
+## Artificial Intelligence (AI) Disclosure Statement
+
+Claude Sonnet 5.5 (Anthropic) was used under direct human supervision, to help write, review and document parts of this code. The author reviewed all code, verified the results, and takes full responsibility for the final code and its outputs. No AI tools bear authorship.
