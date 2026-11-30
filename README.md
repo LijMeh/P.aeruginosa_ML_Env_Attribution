@@ -34,12 +34,17 @@ export ENV_ATTRIBUTION_DATA=/path/to/directory/that/contains/00_data
 
 ## From the paper to the code
 
-| Paper item | Code |
-|---|---|
-| Figures 1 to 4 | `07_plotsAndStats/Fig1_*.R` to `Fig4_*.R` (inputs from the stages above, copied by `07_plotsAndStats/00_stageFigureInputs.sh`) |
-| Figure 5 | `07_plotsAndStats/Fig5_A.R`, `Fig5_B.R`; tables from `15_supplementaryFigureData/22` to `27` and `29` (share of importance carried by shared families); accuracy labels from `12_studyTestsAndTransfer/crossClade/02_confusion_data.py` |
-| Supplementary figures S1 to S9 | `07_plotsAndStats/supplement/` and `07_plotsAndStats/SupFig_mutation_*.R`; tables from `15_supplementaryFigureData/` (the table in `07_plotsAndStats/README.md` maps every panel to its script and inputs) |
-| Numbers in the text and supplementary tables | `14_textNumbers/`, `15_supplementaryFigureData/27`, `28`, `29`, `30`; genome-count flow `14_textNumbers/05_genome_count_flow.py` |
+| Paper item | Plotting scripts (`07_plotsAndStats/`) | Input tables prepared by |
+|---|---|---|
+| Figure 1 | `Fig1_B.R`, `Fig1_C.R` (1A is a BioRender schematic) | `10_phylogenyAndDepth` (tree, consenTRAIT), `03_pangenomics` (ANI groups), `04_modelInputPrep` (sample metadata) |
+| Figure 2 | `Fig2_B_*.R`, `Fig2_C_*.R` (2A is a BioRender schematic) | `06_processModelOutputs/finalClassifier` (final classifiers and test-set predictions) |
+| Figure 3 | `Fig3_A.R`, `Fig3_B.R`, `Fig3_C.R`, `Fig3_D.R` | `06_processModelOutputs` (SHAP values, final genes), `08_referenceGeneNames` (gene names), `09_mutationCalling` (mutation models, Fig 3C) |
+| Figure 4 | `Fig4_A.R`, `Fig4_B.R`, `Fig4_C.R` | `13_phenotypes` |
+| Figure 5 | `Fig5_A.R`, `Fig5_B.R` | `15_supplementaryFigureData/22` to `24` (ANI gap, 5A), `25` to `27` and `29` (protein families and share of importance, 5B), `12_studyTestsAndTransfer/crossClade/02_confusion_data.py` (accuracy labels, 5A) |
+| Supplementary figures S1 to S9 | `supplement/` and `SupFig_mutation_*.R` (the table in `07_plotsAndStats/README.md` maps every panel to its script and inputs) | `15_supplementaryFigureData/` |
+| Numbers in the text and supplementary tables | `14_textNumbers/`, `15_supplementaryFigureData/27`, `28`, `29`, `30`; genome-count flow `14_textNumbers/05_genome_count_flow.py` | |
+
+The input tables of Figures 1 to 4 are copied into `00_data/Figure_Processed_Data/` by `07_plotsAndStats/00_stageFigureInputs.sh`; the tables of Figure 5 and the supplementary figures are written there directly by `15_supplementaryFigureData/`.
 
 ## Requirements
 
