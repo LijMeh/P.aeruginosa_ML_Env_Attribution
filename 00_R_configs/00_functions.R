@@ -1,25 +1,29 @@
-# Longer Functions used to process data for figures
+# ============================================================================
+# Helper functions shared by the analysis and figure scripts
+# ============================================================================
+# Loaded with source(here("00_R_configs", "00_functions.R")). Needs dplyr, tidyr,
+# stringr, purrr, tibble and ggplot2 to be attached by the calling script;
+# lme4, emmeans, multcompView and castor are called with their package prefix.
+# Sections:
+#   1. Blocked-model evaluation: per-environment accuracy and normalised accuracy
+#   2. Niche names: mapping of the original environment labels to class names
+#   3. Per-gene mutation models (logistic GLM / GLMER) and their reporting tables
+#   4. Constraint depth on the phylogeny (castor::consentrait_depth)
+#
+# The blocked-model results tables hold one row per model with the columns model
+# (e.g. Cluster_<n>_..._holdout or _baseline), True.Labels and Predicted.Labels
+# (text lists of quoted environment names, one entry per genome).
+# ============================================================================
 
 # ---- Functions for Blocked Model Evaluation ----
 
-parse_blocked_accuracy <- function(df) {
-  df %>%
-    mutate(
-      Cluster = str_extract(model, "^Cluster_\\d+"),
-      Model.Type = case_when(
-        str_detect(model, "_isolated$") ~ "Blocked",
-        str_detect(model, "_baseline$") ~ "Full",
-        TRUE ~ NA_character_
-      ),
-      Number.Isolates = str_count(`True.Labels`, "'") / 2
-    ) %>%
-    select(Cluster, Model.Type, `Micro.F1`, `Macro.F1`, Accuracy, `Balanced.Accuracy`, Number.Isolates)
-}
-
+# Per-environment accuracy pooled over all models of one type. Labels are parsed out of the
+# quoted text lists; blocked = TRUE uses the held-out-block models, FALSE the baseline models.
+# Returns n genomes, correct, wrong and accuracy per true environment.
 calc_env_accuracy <- function(df, blocked = TRUE) {
   # Filter for isolated models
   if(blocked == TRUE){
-    df <- df %>% filter(str_detect(model, "_isolated$"))
+    df <- df %>% filter(str_detect(model, "_(isolated|holdout)$"))
     } else {
         df <- df %>% filter(str_detect(model, "_baseline$"))
     }
@@ -53,6 +57,7 @@ calc_env_accuracy <- function(df, blocked = TRUE) {
   env_summary
 }
 
+# Accuracy rescaled so that 0 = chance and 1 = perfect, with chance = 1 / number of environments.
 calc_normalized_accuracy <- function(env_df) {
   num_unique_envs <- env_df %>% distinct(ENV) %>% nrow()
   prob_random <- 100 / num_unique_envs
@@ -61,524 +66,11 @@ calc_normalized_accuracy <- function(env_df) {
     mutate(
       normalized_accuracy = ((accuracy * 100 - prob_random) / (100 - prob_random))
     )
-}
-
-calc_overall_normalized_accuracy <- function(env_df) {
-  overall_accuracy <- mean(env_df$accuracy) * 100
-  num_unique_envs <- nrow(env_df)
-  prob_random <- 100 / num_unique_envs
-  ((overall_accuracy - prob_random) / (100 - prob_random))
-}
-
-# Alternative: return as wide format without pivot_wider
-get_misclassifications <- function(df, blocked = TRUE) {
-  if(blocked == TRUE){
-    df <- df %>% filter(str_detect(model, "_isolated$"))
-  } else {
-    df <- df %>% filter(str_detect(model, "_baseline$"))
-  }
-  
-  misclass_results <- lapply(seq_len(nrow(df)), function(i) {
-    true_envs <- str_extract_all(df$True.Labels[i], "'([^']+)'")[[1]]
-    pred_envs <- str_extract_all(df$Predicted.Labels[i], "'([^']+)'")[[1]]
-    true_envs <- gsub("'", "", true_envs)
-    pred_envs <- gsub("'", "", pred_envs)
-    incorrect_mask <- true_envs != pred_envs
-    data.frame(
-      True_ENV = true_envs[incorrect_mask],
-      Predicted_ENV = pred_envs[incorrect_mask],
-      stringsAsFactors = FALSE
-    )
-  })
-  
-  misclass_df <- bind_rows(misclass_results)
-  
-  misclass_ranked <- misclass_df %>%
-    group_by(True_ENV, Predicted_ENV) %>%
-    summarise(count = n(), .groups = "drop") %>%
-    group_by(True_ENV) %>%
-    mutate(
-      total_misclass = sum(count),
-      relative_frequency = count / total_misclass,
-      rank = rank(-count)
-    ) %>%
-    filter(rank <= 3) %>%
-    arrange(True_ENV, rank)
-  
-  return(misclass_ranked)
-}
-
-# Function to plot misclassifications
-plot_misclassifications <- function(misclass_df, round_num) {
-  misclass_df %>%
-    ggplot(aes(x = reorder(True_ENV, -rank), y = relative_frequency, fill = Predicted_ENV)) +
-    geom_col(position = "dodge", alpha = 0.8) +
-    geom_text(aes(label = paste0(count)), 
-              position = position_dodge(width = 0.9), 
-              vjust = -0.5, size = 3) +
-    scale_y_continuous(labels = scales::percent) +
-    labs(
-      title = paste0("Top Misclassifications by Environment (Round ", round_num, ")"),
-      x = "True Environment",
-      y = "Relative Frequency of Misclassification",
-      fill = "Misclassified as",
-      caption = "Labels show count; bars ordered by frequency (tallest = most common misclassification)"
-    ) +
-    theme_minimal() +
-    theme(
-      axis.text.x = element_text(angle = 45, hjust = 1),
-      axis.text = element_text(size = 10),
-      axis.title = element_text(size = 12),
-      plot.title = element_text(size = 13, face = "bold"),
-      legend.position = "right"
-    )
-}
-
-# ---- Calculate Genomovar Breadth for Each Gene-Niche Combination ----
-calculate_genomovar_breadth_with_importance <- function(shap_data, metadata, model_input_filtered) {
-  # Get unique niches from shap_data
-  niches <- unique(shap_data$Niche)
-  
-  # Initialize output list
-  breadth_results <- list()
-  
-  for (niche in niches) {
-    message("Processing niche: ", niche)
-    
-    # Step 1: Get top genes for this niche
-    genes_in_niche <- unique(shap_data$gene[shap_data$Niche == niche])
-    
-    # Step 2: Get genomes in this niche from metadata 
-    genomes_in_niche <- metadata$Genome_ID[metadata$Niche == niche]
-    
-    # Step 3: Get genomovar clusters for these genomes
-    metadata_subset <- metadata %>%
-      filter(Niche == niche) %>%
-      select(Genome_ID, Genomovar_Cluster)
-    
-    # Step 4: Get gene presence/absence for genomes in this niche
-    model_data_subset <- model_input_filtered %>%
-      filter(Genome_ID %in% genomes_in_niche) %>%
-      left_join(metadata_subset, by = "Genome_ID")
-    
-    # Get all unique genomovar clusters for this niche
-    unique_genomovars <- unique(model_data_subset$Genomovar_Cluster)
-    
-    # Step 5: For each top gene, calculate breadth
-    for (gene in genes_in_niche) {
-      if (gene %in% colnames(model_data_subset)) {
-        # Get presence/absence data for this gene
-        gene_data <- model_data_subset %>%
-          select(Genome_ID, Genomovar_Cluster, all_of(gene)) %>%
-          rename(Gene_Present = all_of(gene)) %>%
-          mutate(Gene_Present = as.numeric(Gene_Present))
-        
-        # Count present/absent per genomovar cluster
-        genomovar_stats <- gene_data %>%
-          group_by(Genomovar_Cluster) %>%
-          summarise(
-            Present_Count = sum(Gene_Present, na.rm = TRUE),
-            Absent_Count = sum(1 - Gene_Present, na.rm = TRUE),
-            Total_Count = n(),
-            .groups = "drop"
-          )
-        
-        # Breadth: proportion of genomovars with at least one presence
-        breadth <- sum(genomovar_stats$Present_Count > 0) / length(unique_genomovars)
-        
-        # Get SHAP importance from shap_data
-        gene_info <- shap_data %>%
-          filter(gene == !!gene & Niche == niche)
-        
-        result <- data.frame(
-          Gene = gene,
-          Niche = niche,
-          Breadth = breadth,
-          mean_shap_pres = gene_info$mean_shap_pres,
-          mean_shap_abs = gene_info$mean_shap_abs,
-          mean_abs_shap = gene_info$mean_abs_shap
-        )
-        
-        breadth_results[[paste(niche, gene, sep = "_")]] <- result
-      }
-    }
-  }
-  
-  # Combine results
-  bind_rows(breadth_results) %>%
-    select(Gene, Niche, Breadth, mean_shap_pres, mean_shap_abs, mean_abs_shap) %>%
-    arrange(Niche, Gene)
-}
-
-
-# ---- Categorize Gene Annotations into Two-Tier Functional Categories ----
-categorize_two_tier_per_part <- function(anno) {
-  # Handle blank annotations
-  if (is.na(anno) || trimws(anno) == "") {
-    return(data.frame(Level1 = "Uncharacterized",
-                     Level2 = "Unknown Functions",
-                     Weight = 1))
-  }
-  
-  parts <- strsplit(anno, ";")[[1]] %>% trimws()
-  
-  matched_list <- lapply(parts, function(p) {
-    if (grepl("^hypothetical protein$", p, ignore.case = TRUE)) {
-      return(data.frame(Level1 = "Uncharacterized",
-                       Level2 = "Unknown Functions"))
-    }
-    for (i in seq_len(nrow(category_map_two_tier))) {
-      if (grepl(category_map_two_tier$Pattern[i], p, ignore.case = TRUE)) {
-        return(data.frame(Level1 = category_map_two_tier$Level1[i],
-                         Level2 = category_map_two_tier$Level2[i]))
-      }
-    }
-    return(NULL)
-  })
-  
-  matched_list <- Filter(Negate(is.null), matched_list)
-  
-  if (length(matched_list) == 0) {
-    return(data.frame(Level1 = "Other",
-                     Level2 = "Other",
-                     Weight = 1))
-  }
-  
-  matched_df <- bind_rows(matched_list)
-  real_rows <- matched_df$Level2 != "Unknown Functions" & !is.na(matched_df$Level2)
-  
-  if (any(real_rows)) {
-    matched_df <- matched_df[real_rows, , drop = FALSE]
-  }
-  
-  if (nrow(matched_df) == 0) {
-    return(data.frame(Level1 = "Uncharacterized",
-                     Level2 = "Unknown Functions",
-                     Weight = 1))
-  }
-  
-  matched_df <- distinct(matched_df)
-  matched_df$Weight <- 1 / nrow(matched_df)
-  
-  matched_df
-}
-
-parse_blocked_accuracy <- function(df) {
-  df %>%
-    mutate(
-      Cluster = str_extract(model, "^Cluster_\\d+"),
-      Model.Type = case_when(
-        str_detect(model, "_isolated$") ~ "Blocked",
-        str_detect(model, "_baseline$") ~ "Full",
-        TRUE ~ NA_character_
-      ),
-      Number.Isolates = str_count(`True.Labels`, "'") / 2
-    ) %>%
-    select(Cluster, Model.Type, `Micro.F1`, `Macro.F1`, Accuracy, `Balanced.Accuracy`, Number.Isolates)
-}
-
-calc_env_accuracy <- function(df, blocked = TRUE) {
-  # Filter for isolated models
-  if(blocked == TRUE){
-    df <- df %>% filter(str_detect(model, "_isolated$"))
-    } else {
-        df <- df %>% filter(str_detect(model, "_baseline$"))
-    }
-  
-  # For each row, split True and Predicted labels, then compare
-  env_results <- lapply(seq_len(nrow(df)), function(i) {
-    true_envs <- str_extract_all(df$True.Labels[i], "'([^']+)'")[[1]]
-    pred_envs <- str_extract_all(df$Predicted.Labels[i], "'([^']+)'")[[1]]
-    # Remove quotes
-    true_envs <- gsub("'", "", true_envs)
-    pred_envs <- gsub("'", "", pred_envs)
-    data.frame(
-      ENV = true_envs,
-      Correct = true_envs == pred_envs,
-      stringsAsFactors = FALSE
-    )
-  })
-
-  env_results_df <- bind_rows(env_results)
-
-  env_summary <- env_results_df %>%
-    group_by(ENV) %>%
-    summarise(
-      n = n(),
-      correct = sum(Correct),
-      wrong = n - correct,
-      accuracy = correct / n
-    ) %>%
-    arrange(desc(accuracy))
-  
-  env_summary
-}
-
-calc_normalized_accuracy <- function(env_df) {
-  num_unique_envs <- env_df %>% distinct(ENV) %>% nrow()
-  prob_random <- 100 / num_unique_envs
-  
-  env_df %>%
-    mutate(
-      normalized_accuracy = ((accuracy * 100 - prob_random) / (100 - prob_random))
-    )
-}
-
-calc_overall_normalized_accuracy <- function(env_df) {
-  overall_accuracy <- mean(env_df$accuracy) * 100
-  num_unique_envs <- nrow(env_df)
-  prob_random <- 100 / num_unique_envs
-  ((overall_accuracy - prob_random) / (100 - prob_random))
-}
-
-# Alternative: return as wide format without pivot_wider
-get_misclassifications <- function(df, blocked = TRUE) {
-  if(blocked == TRUE){
-    df <- df %>% filter(str_detect(model, "_isolated$"))
-  } else {
-    df <- df %>% filter(str_detect(model, "_baseline$"))
-  }
-  
-  misclass_results <- lapply(seq_len(nrow(df)), function(i) {
-    true_envs <- str_extract_all(df$True.Labels[i], "'([^']+)'")[[1]]
-    pred_envs <- str_extract_all(df$Predicted.Labels[i], "'([^']+)'")[[1]]
-    true_envs <- gsub("'", "", true_envs)
-    pred_envs <- gsub("'", "", pred_envs)
-    incorrect_mask <- true_envs != pred_envs
-    data.frame(
-      True_ENV = true_envs[incorrect_mask],
-      Predicted_ENV = pred_envs[incorrect_mask],
-      stringsAsFactors = FALSE
-    )
-  })
-  
-  misclass_df <- bind_rows(misclass_results)
-  
-  misclass_ranked <- misclass_df %>%
-    group_by(True_ENV, Predicted_ENV) %>%
-    summarise(count = n(), .groups = "drop") %>%
-    group_by(True_ENV) %>%
-    mutate(
-      total_misclass = sum(count),
-      relative_frequency = count / total_misclass,
-      rank = rank(-count)
-    ) %>%
-    filter(rank <= 3) %>%
-    arrange(True_ENV, rank)
-  
-  return(misclass_ranked)
-}
-
-# Function to plot misclassifications
-plot_misclassifications <- function(misclass_df, round_num) {
-  misclass_df %>%
-    ggplot(aes(x = reorder(True_ENV, -rank), y = relative_frequency, fill = Predicted_ENV)) +
-    geom_col(position = "dodge", alpha = 0.8) +
-    geom_text(aes(label = paste0(count)), 
-              position = position_dodge(width = 0.9), 
-              vjust = -0.5, size = 3) +
-    scale_y_continuous(labels = scales::percent) +
-    labs(
-      title = paste0("Top Misclassifications by Environment (Round ", round_num, ")"),
-      x = "True Environment",
-      y = "Relative Frequency of Misclassification",
-      fill = "Misclassified as",
-      caption = "Labels show count; bars ordered by frequency (tallest = most common misclassification)"
-    ) +
-    theme_minimal() +
-    theme(
-      axis.text.x = element_text(angle = 45, hjust = 1),
-      axis.text = element_text(size = 10),
-      axis.title = element_text(size = 12),
-      plot.title = element_text(size = 13, face = "bold"),
-      legend.position = "right"
-    )
-}
-
-# ---- Process Confusion Matrix Data ----
-process_confusion_matrix <- function(pairs_df) {
-  # Core processing logic shared by both functions
-  
-  # Get actual counts FIRST (before setting factor levels)
-  cm_long <- pairs_df %>%
-    dplyr::count(True, Pred, name = "n")
-  
-  # Calculate row percentages from actual counts
-  cm_row_pct <- cm_long %>%
-    dplyr::group_by(True) %>%
-    dplyr::mutate(
-      row_total = sum(n),
-      row_pct = n / row_total
-    ) %>%
-    dplyr::ungroup()
-  
-  # Set factor levels to include all possible combinations for complete matrix
-  all_levels <- sort(unique(c(pairs_df$True, pairs_df$Pred)))
-  
-  # Complete the long format with zeros for missing combinations
-  cm_long_complete <- cm_long %>%
-    dplyr::mutate(
-      True = factor(True, levels = all_levels),
-      Pred = factor(Pred, levels = all_levels)
-    ) %>%
-    tidyr::complete(True, Pred, fill = list(n = 0))
-  
-  # Complete the row_pct with zeros for missing combinations
-  cm_row_pct_complete <- cm_row_pct %>%
-    dplyr::mutate(
-      True = factor(True, levels = all_levels),
-      Pred = factor(Pred, levels = all_levels)
-    ) %>%
-    tidyr::complete(True, Pred, fill = list(n = 0, row_total = 0, row_pct = 0))
-  
-  # Confusion matrix (wide format)
-  cm_counts <- cm_long_complete %>%
-    tidyr::pivot_wider(names_from = Pred, values_from = n, values_fill = 0)
-  
-  # Update pairs_df with factor levels
-  pairs_df <- pairs_df %>%
-    dplyr::mutate(
-      True = factor(True, levels = all_levels),
-      Pred = factor(Pred, levels = all_levels)
-    )
-  
-  list(
-    pairs = pairs_df,
-    confusion_counts_wide = cm_counts,
-    confusion_counts_long = cm_long_complete,
-    confusion_row_pct = cm_row_pct_complete
-  )
-}
-
-
-# ---- Get Niche assingment for specific clusters ----
-get_niche_assignments_for_cluster <- function(df_blocked, cluster_name) {
-  # Find the row for the isolated test of the given cluster
-  pattern <- paste0("^", cluster_name, "_stats_isolated$")
-  row_idx <- which(stringr::str_detect(df_blocked$model, pattern))
-  if (length(row_idx) != 1) {
-    stop("Could not uniquely identify the isolated row for this cluster.")
-  }
-  
-  # Extract true and predicted labels
-  true_envs <- stringr::str_extract_all(df_blocked$True.Labels[row_idx], "'([^']+)'")[[1]] %>% gsub("'", "", .)
-  pred_envs <- stringr::str_extract_all(df_blocked$Predicted.Labels[row_idx], "'([^']+)'")[[1]] %>% gsub("'", "", .)
-  
-  # Safety check
-  if (length(true_envs) != length(pred_envs)) {
-    stop("Mismatch in number of true and predicted labels for this cluster.")
-  }
-  
-  tibble::tibble(
-    True_Niche = true_envs,
-    Pred_Niche = pred_envs
-  )
-}
-
-# ---- Calculate Accuracy For Confusion Matrix ----
-calculate_accuracy_metrics <- function(cm_result, env_labels) {
-  # Convert to wide matrix
-  confusion_matrix <- cm_result$confusion_counts_long %>%
-    filter(True %in% env_labels, Pred %in% env_labels) %>%
-    mutate(
-      True = factor(True, levels = env_labels),
-      Pred = factor(Pred, levels = env_labels)
-    ) %>%
-    pivot_wider(names_from = Pred, values_from = n, values_fill = 0) %>%
-    column_to_rownames("True") %>%
-    as.matrix()
-  
-  # Calculate metrics
-  actual_accuracy <- (diag(confusion_matrix) / rowSums(confusion_matrix) * 100)[env_labels]
-  pred_totals <- colSums(confusion_matrix)
-  null_accuracy <- (pred_totals / sum(pred_totals) * 100)[env_labels]
-  
-  # Return data frame
-  data.frame(
-    category = factor(env_labels, levels = env_labels),
-    actual = actual_accuracy,
-    null = null_accuracy
-  ) %>%
-    pivot_longer(
-      cols = c(actual, null),
-      names_to = "type",
-      values_to = "accuracy"
-    )
-}
-
-# ---- Calculate SHAP Variability Across ENV Groups ----
-calculate_variability_plot_data <- function(
-  df,
-  niche_groups,
-  min_niches_per_group = 2,
-  require_consensus = "all"
-) {
-  
-  # Helper function to assign group
-  assign_group <- function(env, niche_groups) {
-    for (group in names(niche_groups)) {
-      if (env %in% niche_groups[[group]]) return(group)
-    }
-    return(NA_character_)
-  }
-  
-  # Filter genes meeting criteria
-  genes_filtered <- df %>%
-    mutate(Group = sapply(Env, function(e) assign_group(e, niche_groups))) %>%
-    filter(!is.na(Group)) %>%
-    group_by(gene, Group, Annotation_Inferred) %>%
-    summarise(
-      niche_count = n_distinct(Env),
-      n_consensus_states = n_distinct(Consensus_Pres_Summary, na.rm = TRUE),
-      .groups = "drop"
-    ) %>%
-    filter(niche_count >= min_niches_per_group)
-  
-  # Apply consensus filtering
-  if (require_consensus %in% c("min", "all")) {
-    genes_filtered <- genes_filtered %>%
-      filter(n_consensus_states == 1)
-  }
-  
-  genes_filtered <- genes_filtered %>%
-    select(gene, Group, Annotation_Inferred)
-  
-  # Calculate both metrics in one pipeline
-  df %>%
-    mutate(Group = sapply(Env, function(e) assign_group(e, niche_groups))) %>%
-    filter(!is.na(Group)) %>%
-    semi_join(genes_filtered, by = c("gene", "Group", "Annotation_Inferred")) %>%
-    group_by(gene, Group, Annotation_Inferred) %>%
-    summarise(
-      variability = sd(Net_Predictive_Value, na.rm = TRUE),
-      mean_SHAP_group = mean(Net_Predictive_Value, na.rm = TRUE),
-      .groups = "drop"
-    ) %>%
-    pivot_wider(
-      names_from = Group,
-      values_from = c(variability, mean_SHAP_group),
-      names_sep = "_"
-    ) %>%
-    mutate(
-      NPV_diff_Chronic = mean_SHAP_group_Chronic - mean_SHAP_group_Acute,
-      NPV_diff_Acute = mean_SHAP_group_Acute - mean_SHAP_group_Chronic
-    ) %>%
-    pivot_longer(
-      cols = starts_with("NPV_diff_"),
-      names_to = "group_perspective",
-      values_to = "NPV_difference"
-    ) %>%
-    mutate(
-      group_perspective = str_remove(group_perspective, "NPV_diff_"),
-      variability_focal = case_when(
-        group_perspective == "Chronic" ~ variability_Chronic,
-        group_perspective == "Acute" ~ variability_Acute
-      )
-    ) %>%
-    select(gene, Annotation_Inferred, Group = group_perspective, variability_focal, NPV_difference)
 }
 
 # ---- Remap Niche Names Using Standard Mapping ----
+# Harmonises the spellings of niche labels (including alternative spellings found in the metadata) to the
+# names used in the figures; labels not listed become NA.
 remap_niches <- function(niche_vector) {
   niche_map <- c(
     "Bronchiectasis" = "Bronchiectasis",
@@ -594,7 +86,6 @@ remap_niches <- function(niche_vector) {
     "Ocean" = "Aquatic",
     "Hospital Environment" = "Hospital",
     "Hospital.Environment" = "Hospital",
-    "Hospital.Enviornment" = "Hospital",
     "Rectal/Feces" = "Fecal",
     "Rectal-Feces" = "Fecal",
     "Rectal.Feces" = "Fecal"
@@ -602,71 +93,12 @@ remap_niches <- function(niche_vector) {
   recode(niche_vector, !!!niche_map, .default = NA_character_)
 }
 
-# ---- Create Histogram Wave Visualization from NPV Data ----
-make_hist_wave_npv_units <- function(x, y_npv, bins = 80, smooth_window = 5) {
-  ok <- is.finite(x) & is.finite(y_npv)
-  x <- pmax(x[ok], 0)
-  y_npv <- y_npv[ok]
-
-  if (length(x) < 2) {
-    return(tibble::tibble(x = numeric(0), y = numeric(0), type = character(0)))
-  }
-
-  # Start explicitly at 0 for gradual buildup
-  brks <- seq(0, max(x, na.rm = TRUE), length.out = bins + 1)
-  mids <- (brks[-1] + brks[-length(brks)]) / 2
-  bin_id <- cut(x, breaks = brks, include.lowest = TRUE, labels = FALSE)
-
-  binned <- tibble::tibble(bin = bin_id, y_npv = y_npv) %>%
-    dplyr::group_by(bin) %>%
-    dplyr::summarise(
-      npv_pos = sum(pmax(y_npv, 0), na.rm = TRUE),
-      npv_neg = sum(pmin(y_npv, 0), na.rm = TRUE),
-      .groups = "drop"
-    )
-
-  all_bins <- tibble::tibble(bin = seq_len(bins), x = mids) %>%
-    dplyr::left_join(binned, by = "bin") %>%
-    dplyr::mutate(
-      npv_pos = dplyr::coalesce(npv_pos, 0),
-      npv_neg = dplyr::coalesce(npv_neg, 0)
-    )
-
-  # light smoothing (moving average)
-  smooth_ma <- function(v, k = 5) {
-    if (k <= 1) return(v)
-    s <- as.numeric(stats::filter(v, rep(1 / k, k), sides = 2))
-    s[is.na(s)] <- v[is.na(s)]  # keep edges stable
-    s
-  }
-
-  pos_s <- smooth_ma(all_bins$npv_pos, smooth_window)
-  neg_s <- -smooth_ma(abs(all_bins$npv_neg), smooth_window)
-
-  dplyr::bind_rows(
-    tibble::tibble(x = 0, y = 0, type = "npv_pos"),
-    tibble::tibble(x = all_bins$x, y = pos_s, type = "npv_pos"),
-    tibble::tibble(x = 0, y = 0, type = "npv_neg"),
-    tibble::tibble(x = all_bins$x, y = neg_s, type = "npv_neg")
-  )
-}
-
-# ---- Load All Gene CSV Files from Subdirectories ----
-load_all_gene_files <- function(base_path) {
-  # Get all subdirectories (gene folders)
-  gene_dirs <- list.dirs(base_path, recursive = FALSE, full.names = TRUE)
-  
-  # Load all CSV files matching the pattern
-  map_df(gene_dirs, ~{
-    files <- list.files(.x, pattern = "_funct_no_funct_alt\\.csv$", full.names = TRUE)
-    if (length(files) > 0) {
-      read.csv(files[1]) %>% 
-        mutate(gene = basename(.x), .before = 1)
-    }
-  })
-}
-
 # ---- Fit GLMER Model for Single Gene ----
+# Fits Mutated ~ Niche for one gene. With random-effect columns a mixed logistic model
+# (lme4::glmer, bobyqa optimizer) with one random intercept per column is used; otherwise a plain logistic GLM.
+# Genes are skipped (status 'skipped' with a reason) when they have fewer than 10 genomes, no variation in the
+# outcome, only one environment, or a random-effect column with a single level; fitting errors are returned
+# as status 'error'. Successful fits return the model, coefficient table and counts per environment.
 fit_gene_glmer <- function(gene_name, df_analysis, random_effect_vars = NULL) {
   
   gene_name <- as.character(gene_name)
@@ -744,6 +176,8 @@ fit_gene_glmer <- function(gene_name, df_analysis, random_effect_vars = NULL) {
     ))
   }
   
+  # ---- Fit the model ----
+  # One random intercept per random-effect column; coefficients are on the log-odds scale.
   tryCatch({
     if (use_random_effect) {
       random_terms <- paste0("(1 | `", random_effect_vars, "`)", collapse = " + ")
@@ -780,7 +214,10 @@ fit_gene_glmer <- function(gene_name, df_analysis, random_effect_vars = NULL) {
       random_effects = random_effects,
       vcov = vcov(model),
       n_obs = nrow(df_gene),
-      n_mutated = sum(df_gene$Mutated)
+      n_mutated = sum(df_gene$Mutated),
+      niche_counts = df_gene %>%
+        dplyr::group_by(Niche) %>%
+        dplyr::summarise(n_niche = dplyr::n(), n_mutated_niche = sum(Mutated == 1, na.rm = TRUE), .groups = "drop")
     )
     
   }, error = function(e) {
@@ -794,6 +231,9 @@ fit_gene_glmer <- function(gene_name, df_analysis, random_effect_vars = NULL) {
 }
 
 # ---- Summarize Effects from Fitted GLMER Model ----
+# For one fitted gene model: estimated mutation probability per environment (emmeans, response scale)
+# and all pairwise environment contrasts with Tukey-adjusted P values. Significance threshold: P < 0.05.
+# Returns one row per comparison, or NULL when the model or contrasts are unavailable.
 summarize_gene_effects <- function(result_obj, df_analysis, gene_name_lookup) {
   if (is.null(result_obj) || result_obj$status != "success") {
     return(NULL)
@@ -863,6 +303,8 @@ summarize_gene_effects <- function(result_obj, df_analysis, gene_name_lookup) {
       by = "Reference_Group"
     )
 
+  niche_n_lookup <- if (!is.null(result_obj$niche_counts)) setNames(result_obj$niche_counts$n_niche, as.character(result_obj$niche_counts$Niche)) else NULL
+
   pair_tbl %>%
     mutate(
       Difference_Percentage_Points = (Comparison_Probability - Reference_Probability) * 100,
@@ -881,14 +323,18 @@ summarize_gene_effects <- function(result_obj, df_analysis, gene_name_lookup) {
         TRUE ~ paste0(Comparison_Group, " and ", Reference_Group, " have similar mutation probability")
       ),
       Gene = result_obj$gene,
-      Gene_Name = gene_label
+      Gene_Name = gene_label,
+      n_Reference_Group = if (is.null(niche_n_lookup)) NA_integer_ else as.integer(unname(niche_n_lookup[Reference_Group])),
+      n_Comparison_Group = if (is.null(niche_n_lookup)) NA_integer_ else as.integer(unname(niche_n_lookup[Comparison_Group]))
     ) %>%
     transmute(
       Gene,
       Gene_Name,
       Comparison,
       Reference_Group,
+      n_Reference_Group,
       Comparison_Group,
+      n_Comparison_Group,
       Reference_Probability = round(Reference_Probability, 3),
       Comparison_Probability = round(Comparison_Probability, 3),
       Difference_Percentage_Points = round(Difference_Percentage_Points, 1),
@@ -900,6 +346,11 @@ summarize_gene_effects <- function(result_obj, df_analysis, gene_name_lookup) {
 }
 
 # ---- Run Full GLMER Analysis Pipeline ----
+# Runs the per-gene mutation models for all genes of df_input (columns gene, Niche, Mut_Status, Gene.Name).
+# Mut_Status values in mut_wt_values count as wild type (Mutated = 0); all other non-missing values, or only
+# those in mut_case_values when given, count as mutated (Mutated = 1). niche_ref sets the reference environment.
+# Returns coefficient and odds-ratio tables (Wald 95% CI), pairwise summaries, the per-gene fits,
+# and 'adapted_genes': genes for which every environment coefficient is negative and significant.
 run_glmer_analysis <- function(
   df_input,
   reference_name,
@@ -953,6 +404,9 @@ run_glmer_analysis <- function(
     cat("                     Other statuses excluded from analysis\n\n")
   }
   
+  # ---- Prepare the analysis table ----
+  # Niche becomes a factor (relevelled to niche_ref if given); rows with missing outcome, niche or random-effect
+  # values are dropped.
   niche_factor <- as.factor(df_input$Niche)
   if (!is.null(niche_ref)) {
     niche_factor <- relevel(niche_factor, ref = niche_ref)
@@ -1000,6 +454,7 @@ run_glmer_analysis <- function(
   }
   cat("  Overall mutation rate:", round(mean(df_analysis$Mutated), 3), "\n\n")
   
+  # ---- Fit one model per gene ----
   # Fit models for selected genes
   results_list <- map(
     unique(df_analysis$gene),
@@ -1028,14 +483,30 @@ run_glmer_analysis <- function(
     mutate(Gene.Name = ifelse(is.na(Gene.Name) | Gene.Name == "", gene, Gene.Name)) %>%
     deframe()
   
+  # ---- Coefficient tables ----
+  # Per gene: coefficient table plus genome counts and a convergence flag (for glmer fits: no lme4 warning
+  # messages and optimizer code 0; for glm fits: the glm convergence flag).
   coef_list <- map(results_list, ~{
     if (.x$status == "success") {
-      .x$coef_summary
+      cs <- as.data.frame(.x$coef_summary)
+      cs$n_obs <- .x$n_obs
+      cs$n_total <- .x$n_obs
+      cs$n_mutated <- .x$n_mutated
+      cs$n_wt <- .x$n_obs - .x$n_mutated
+      cs$Converged <- tryCatch({
+        if (inherits(.x$model, "merMod")) {
+          is.null(.x$model@optinfo$conv$lme4$messages) && identical(as.integer(.x$model@optinfo$conv$opt), 0L)
+        } else {
+          isTRUE(.x$model$converged)
+        }
+      }, error = function(e) NA)
+      cs
     } else {
       NULL
     }
   })
   
+  # Add significance (P < 0.05), odds ratios and Wald 95% confidence intervals (estimate +/- 1.96 standard errors).
   coef_list <- map(coef_list, ~{
     if (!is.null(.x)) {
       .x <- as.data.frame(.x)
@@ -1107,6 +578,7 @@ run_glmer_analysis <- function(
     ))
   }
   
+  # ---- Combine genes into the result tables ----
   # Flatten coef_list and add Gene (PA tag) column
   coef_flat <- map_df(coef_list_non_null, identity, .id = "Gene")
   
@@ -1138,6 +610,7 @@ run_glmer_analysis <- function(
       )
     )
 
+  # Pairwise environment contrasts for every successfully fitted gene.
   interpretation_summary <- map_dfr(
     results_list,
     ~ summarize_gene_effects(.x, df_analysis, gene_name_lookup)
@@ -1184,6 +657,9 @@ run_glmer_analysis <- function(
 }
 
 # ---- Plot Mutation Probabilities with CLD Letters ----
+# Dot-and-error-bar plot of the estimated mutation probability per environment, one panel per gene.
+# Letters above the points are a compact letter display of the pairwise contrasts (multcompView): environments
+# sharing a letter do not differ significantly. Returns the plot and the plotted data.
 plot_mutation_probabilities_cld <- function(
   glmer_results,
   genes = NULL,
@@ -1370,6 +846,8 @@ plot_mutation_probabilities_cld <- function(
 }
 
 # ---- Extract Model Details ----
+# Coefficient table for supplementary tables: estimates, standard errors, z values, P values, odds ratios
+# and their 95% confidence intervals, rounded to 4 decimals.
 extract_model_details <- function(glmer_results, df_analysis, analysis_name) {
   "Extract model coefficients with additional statistics for supplementary tables"
   
@@ -1410,6 +888,7 @@ extract_model_details <- function(glmer_results, df_analysis, analysis_name) {
 }
 
 # ---- Extract Exact N Per Group ----
+# Number of genomes per gene and environment, split into mutated and wild type.
 extract_exact_n_per_group <- function(df_analysis, analysis_name) {
   "Extract exact sample counts per gene per niche per mutation status"
   
@@ -1429,6 +908,7 @@ extract_exact_n_per_group <- function(df_analysis, analysis_name) {
 }
 
 # ---- Extract Pairwise Stats ----
+# Pairwise environment comparisons with the number of genomes in each compared group.
 extract_pairwise_stats <- function(glmer_results, df_analysis, analysis_name) {
   "Extract pairwise comparisons with sample sizes"
   
@@ -1473,6 +953,9 @@ extract_pairwise_stats <- function(glmer_results, df_analysis, analysis_name) {
 }
 
 # ---- Generate Statistical Methods Summary ----
+# Prints a plain-text description of the statistical methods actually used by the fits in glmer_results
+# (model, outcome definition, reference level, random effects, estimated marginal means, sample sizes),
+# optionally exporting the exact per-gene per-environment counts.
 generate_statistical_methods_summary <- function(glmer_results, df_analysis, exact_n_export_path = NULL, print_exact_n_table = FALSE) {
   settings <- glmer_results$settings
   exact_niche_counts <- tibble::tibble()
@@ -1577,6 +1060,7 @@ generate_statistical_methods_summary <- function(glmer_results, df_analysis, exa
 }
 
 # ---- Format Publication Stats ----
+# Prints and optionally writes the fixed-effects table (intercepts excluded) with rounded values.
 format_publication_stats <- function(coef_flat, export_path = NULL) {
   cat("\n")
   cat(strrep("=", 100), "\n")
@@ -1617,6 +1101,8 @@ format_publication_stats <- function(coef_flat, export_path = NULL) {
 }
 
 # ---- Format Pairwise Comparison Table ----
+# Prints and optionally writes the pairwise comparison table with probabilities in percent and differences in
+# percentage points (pp).
 format_pairwise_comparison_table <- function(interpretation_summary, export_path = NULL) {
   cat("\n")
   cat(strrep("=", 120), "\n")
@@ -1650,6 +1136,10 @@ format_pairwise_comparison_table <- function(interpretation_summary, export_path
 }
 
 # ---- Calculate Constraint Depth ----
+# Runs castor::consentrait_depth for one environment: tips of the tree are coded 1 if the genome is from that
+# environment and 0 otherwise (metadata rows must be in tip order). The function reports the mean depth of the
+# clades in which at least 90% of tips carry the state (min_fraction = 0.9) and a permutation P value
+# (10000 permutations). Returns a one-row table, or NULL when all tips or no tips have the state.
 calculate_consentrait_depth <- function(niche_value, tree, metadata) {
   
   # Create binary vector: 1 = present, 0 = absent

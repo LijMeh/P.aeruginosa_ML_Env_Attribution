@@ -5,15 +5,22 @@
 # Downloads assembly metadata for all P. aeruginosa genomes from NCBI using
 # the datasets command-line tool. Filters for reference/representative genomes
 # and extracts key metadata fields.
+#
+# Requires: NCBI datasets and dataformat command-line tools on PATH.
+# Environment: ENV_ATTRIBUTION_DATA = directory that contains 00_data/
+# Output:   00_data/Genome_Data/PA_30K_GenomeMetadata.tsv (tab-separated)
+# Run from the repository root:
+#   bash 01_metadataPrep/01_downloadGenomeMetadata.sh
 # ============================================================================
 
 set -e
 
 # Output directory
-OUTPUT_DIR="00_data"
+DATA_ROOT="${ENV_ATTRIBUTION_DATA:?Set ENV_ATTRIBUTION_DATA to the directory that contains 00_data}/00_data"
+OUTPUT_DIR="$DATA_ROOT/Genome_Data"
 mkdir -p "$OUTPUT_DIR"
 
-OUTPUT_FILE="$OUTPUT_DIR/aniMetadata.csv"
+OUTPUT_FILE="$OUTPUT_DIR/PA_30K_GenomeMetadata.tsv"
 
 echo "Downloading P. aeruginosa genome metadata from NCBI..."
 echo "This may take a few minutes..."

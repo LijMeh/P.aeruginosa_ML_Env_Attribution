@@ -1,3 +1,16 @@
+"""Remove low-prevalence genes from a Panaroo presence/absence table.
+
+Reads a tab-separated gene presence/absence table (first column = gene name,
+one column per genome, values 0/1), computes for every gene the fraction of
+genomes that carry it, and keeps genes whose fraction is at least the cutoff.
+
+Usage (from the repository root):
+  python 04_modelInputPrep/00_filterLowAbundPanarooOutput.py <input_rtab> <cutoff_fraction> <threads> <output_path>
+  cutoff_fraction is between 0 and 1 (for example 0.1 for 10%).
+Outputs (in <output_path>):
+  gene_presence_absence_cutoff_<percent>%.Rtab            genes kept
+  gene_presence_absence_cutoff_<percent>%_removed_genes.csv  genes removed, with their percentage
+"""
 import pandas as pd
 import numpy as np
 import sys
@@ -58,9 +71,9 @@ def main(input_file, output_path, cutoff, threads=4, chunksize=10000):
 
 if __name__ == "__main__":
     import os
-    print("Starting filter_rtab.py...")
+    print("Starting 00_filterLowAbundPanarooOutput.py...")
     if len(sys.argv) != 5:
-        print("Usage: python filter_rtab.py <input_rtab> <cutoff_fraction> <threads> <output_path>")
+        print("Usage: python 04_modelInputPrep/00_filterLowAbundPanarooOutput.py <input_rtab> <cutoff_fraction> <threads> <output_path>")
         print("cutoff_fraction should be between 0 and 1 (e.g., 0.1 for 10%)")
         sys.exit(1)
     input_file = sys.argv[1]

@@ -2,8 +2,17 @@
 # ============================================================================
 # Merge fastANI Outputs
 # ============================================================================
-# This script merges fastANI output files from a new run with previous output
-# so that the complete set of genomes are compared to each other.
+# This script merges fastANI output files (output_*.txt) with the output of other batches
+# so that the complete set of genomes are compared to each other, and converts
+# the result to a CSV with genome base names.
+#
+# Environment: ENV_ATTRIBUTION_DATA = directory that contains 00_data/
+#   THREADS  number of processes for the conversion (default 24)
+# Input:   00_data/ANI_Clusters/fastANI_output/output_*.txt
+# Outputs: 00_data/ANI_Clusters/fastANI_output/merged_fastANI_output.txt
+#          00_data/ANI_Clusters/fastANI_output/processed_merged_fastANI_output.csv
+# Run from the repository root:
+#   bash 03_pangenomics/03_mergeANIoutputs.sh
 # ============================================================================
 
 # ============================================================================
@@ -11,7 +20,8 @@
 # ============================================================================
 
 # Path to the fastANI output directory
-fastANI_output="/00_data/fastANI_output"
+DATA_ROOT="${ENV_ATTRIBUTION_DATA:?Set ENV_ATTRIBUTION_DATA to the directory that contains 00_data}/00_data"
+fastANI_output="$DATA_ROOT/ANI_Clusters/fastANI_output"
 
 # ============================================================================
 # Merge ANI Outputs
@@ -60,7 +70,7 @@ def process_large_file_multicore(input_file, output_file, chunk_size=1024*1024, 
         pool.close()
         pool.join()
 
-num_cores = 24
+num_cores = ${THREADS:-24}
 
 process_large_file_multicore('merged_fastANI_output.txt', 'processed_merged_fastANI_output.csv', num_cores=num_cores)
 EOF

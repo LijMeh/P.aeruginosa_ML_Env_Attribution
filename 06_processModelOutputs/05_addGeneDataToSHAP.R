@@ -1,27 +1,37 @@
 # ============================================================================
 # Process extra data for SHAP genes
 # ============================================================================
-# For the genes that are going to be used in the rest of the analysis, 
-# which are the gene set produced by 02_Proccess_SHAP_Breadth_Bias.R, I am 
-# making sure that all extra data (ie. annotation etc.) is added to them
-# so that I can make my final figures. 
-
-# Note: I'm using the SHAP results from the blocked model, as I beleive its 
-# better to leave the test data ONLY for validation, not for analysis. 
+# Adds annotation and cluster information to the genes of the gene set produced
+# by 03_processShapBestModel.R, so that the final figures and tables can use them.
+#
+# The SHAP results of the blocked models (Train genomes only) are used, so that
+# the Test genomes are reserved for validation and not used in the analysis.
+#
+# Inputs (under $ENV_ATTRIBUTION_DATA/00_data/):
+#   Gene_Filter_Results/Clade<CLADE>/importance_<IMPORTANCE_T>/niche_results.rds   (03_processShapBestModel.R)
+#   Model_Input/gene_presence_absence_summary.csv                                    gene annotation (Gene, Non.unique.Gene.name, Annotation, ...)
+# Outputs (in Gene_Filter_Results/Clade<CLADE>/importance_<IMPORTANCE_T>/):
+#   genes_dropped_no_mean_abs_shap.csv, shap_genes_annotated_blocked_model.rds / .csv,
+#   shap_genes_of_interest_blocked_model.csv (gene list), shap_genes_avg_across_envs_blocked_model.csv
+# Environment variables: ENV_ATTRIBUTION_DATA, CLADE (A or B, required), IMPORTANCE_T (default 0.001, as in 03_processShapBestModel.R)
+# Usage (from the repository root): CLADE=A Rscript 06_processModelOutputs/05_addGeneDataToSHAP.R
 # ============================================================================
 
 # ---- Load Required Packages ----
-library(install.load)
-install_load("here")
+library(here)
 
-source(here("config.R"))
-source(here("config.R"))
-source(here("Iterative_Model_Approach", "00_setup.R"))
-source(here("Iterative_Model_Approach", "00_functions.R"))
+source(here("00_R_configs", "config.R"))
+source(here("00_R_configs", "00_setup.R"))
+
+# ---- Clade and result folder ----
+CLADE <- Sys.getenv("CLADE")
+stopifnot(CLADE %in% c("A", "B"))
+IMPORTANCE_T <- as.numeric(Sys.getenv("IMPORTANCE_T", "0.001"))
+filter_dir <- data_here("00_data", "Gene_Filter_Results", paste0("Clade", CLADE), sprintf("importance_%g", IMPORTANCE_T))
 
 # ---- Load Data ----
 
-results <- readRDS("00_data/model_output/niche_results.rds")
+results <- readRDS(file.path(filter_dir, "niche_results.rds"))
 
 # Flatten all combined_data from results into one dataframe
 results_flat <- lapply(names(results), function(nm) {
@@ -30,8 +40,13 @@ results_flat <- lapply(names(results), function(nm) {
 }) %>% bind_rows()
 
 gene_presence_absence_summary <- read.csv(
-  data_here("00_Panaroo_100_UCF", "Model_Input", "gene_presence_absence_summary.csv")
+  data_here("00_data", "Model_Input", "gene_presence_absence_summary.csv")
 ) %>% as_tibble()
+
+# ---- Drop genes without a mean_abs_shap value (never present in an evaluated genome) ----
+genes_without_shap <- results_flat %>% filter(is.na(mean_abs_shap)) %>% pull(gene) %>% unique()
+write.csv(data.frame(gene = genes_without_shap), file.path(filter_dir, "genes_dropped_no_mean_abs_shap.csv"), row.names = FALSE)
+results_flat <- results_flat %>% filter(!gene %in% genes_without_shap)
 
 # ---- Join extra data to SHAP results ----
 results_flat_annotated <- results_flat %>%
@@ -90,14 +105,14 @@ results_flat_clustered %>% colnames()
 
 saveRDS(
   results_flat_clustered,
-  data_here("00_data/model_output", "shap_genes_annotated_blocked_model.rds")
+  file.path(filter_dir, "shap_genes_annotated_blocked_model.rds")
 )
 
 results_flat_clustered_ordered <- results_flat_clustered %>% arrange(desc(mean_abs_shap))
 
 write.csv(
   results_flat_clustered_ordered,
-  data_here("00_data/model_output", "shap_genes_annotated_blocked_model.csv"),
+  file.path(filter_dir, "shap_genes_annotated_blocked_model.csv"),
   row.names = FALSE
 )
 
@@ -106,7 +121,7 @@ results_flat_clustered_ordered %>%
     select(gene) %>%
     distinct() %>%
     write.csv(
-      data_here("00_data/model_output", "shap_genes_of_intrest_blocked_model.csv"),
+      file.path(filter_dir, "shap_genes_of_interest_blocked_model.csv"),
       row.names = FALSE
     )
 
@@ -127,6 +142,6 @@ results_flat_clustered %>%
   ) %>%
   arrange(desc(mean_abs_shap_avg)) %>%
   write.csv(
-    data_here("00_data/model_output", "shap_genes_avg_across_envs_blocked_model.csv"),
+    file.path(filter_dir, "shap_genes_avg_across_envs_blocked_model.csv"),
     row.names = FALSE
   )

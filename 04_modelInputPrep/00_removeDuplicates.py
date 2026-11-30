@@ -1,11 +1,21 @@
+"""Remove genomes with identical feature profiles from the model input table.
+
+Genomes that share exactly the same feature values form a duplicate group; every
+genome that belongs to a group of more than one genome is removed.
+
+Usage (from the repository root):
+  python 04_modelInputPrep/00_removeDuplicates.py <path>
+Input:   <path>/ModelInput.csv  (first column Genome_ID, then feature columns)
+Outputs: <path>/Unique_Feature_Duplicates.csv  duplicate-group number of every genome
+         <path>/ModelInput_NoDuplicates.csv    table without duplicated genomes
+"""
 import pandas as pd
 import numpy as np
 import sys
 import os
 
-# Usage: python 00_removeDuplicates.py <path>
 if len(sys.argv) != 2:
-	print("Usage: python 00_removeDuplicates.py <path>")
+	print("Usage: python 04_modelInputPrep/00_removeDuplicates.py <path>")
 	sys.exit(1)
 
 path = sys.argv[1]

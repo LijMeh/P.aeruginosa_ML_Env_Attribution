@@ -1,103 +1,56 @@
 # ============================================================================
-# ---- Experimental Data Tree ----
+# Figure 4A: Phylogeny of the 47-strain experimental library
+# ============================================================================
+# Maximum-likelihood phylogeny of the experimental strains. Tips are colored by
+# the environment the strain was isolated from (cystic fibrosis, acute non-CF
+# human infection, environmental).
+#
+# Inputs (in 00_data/Figure_Processed_Data/Experimental_Phenotypes/):
+#   experimental_metadata.csv   one row per strain (treeNames, Env, phenotypes)
+#   experimental_tree.rds       phylogeny of the strains (ape "phylo" object)
+# Outputs (in the figure directory):
+#   Fig4A_tree.png              4.4 x 7 in
 # ============================================================================
 
 # ---- Load Required Packages ----
-library(install.load)
-install_load("here")
+suppressPackageStartupMessages({
+  library(here)
+  library(dplyr)
+  library(readr)
+  library(ggplot2)
+  library(ggtree)
+})
 
-# ---- Load configuration and setup ----
-source(here("config.R"))
-source(here("00_R_configs", "00_Setup.R"))
+# ---- Load configuration ----
+source(here("00_R_configs", "config.R"))
 source(here("00_R_configs", "00_color_palette.R"))
-source(here("00_R_configs", "00_functions.R"))
 
-# ---- Load Processed Data ----
-filtered_experimental_tree <- readRDS(
-  data_here("00_data", "Figure_Processed_Data", "filtered_experimental_tree.RDS")
-)
+# ---- Input and Output Paths ----
+input_dir <- data_here("00_data", "Figure_Processed_Data", "Experimental_Phenotypes")
+metadata_file <- file.path(input_dir, "experimental_metadata.csv")
+tree_file <- file.path(input_dir, "experimental_tree.rds")
+output_file <- fig_here("Fig4A_tree.png")
 
-filtered_experimental_metadata <- readRDS(
-  data_here("00_data", "Figure_Processed_Data", "filtered_experimental_metadata.RDS")
-)
-
-# ---- Prepare Metadata for Tree Tips ----
-
-tree_metadata <- filtered_experimental_metadata %>%
-  filter(treeNames %in% filtered_experimental_tree$tip.label) %>%
+# ---- Load Data ----
+tree <- readRDS(tree_file)
+strains <- read_csv(metadata_file, show_col_types = FALSE) %>%
   mutate(Env = recode(Env, "Non-CF Human Infection" = "Acute Human Infection")) %>%
-  select(treeNames, Env, Clade) %>%
-  as.data.frame()
+  filter(treeNames %in% tree$tip.label) %>%
+  select(treeNames, Env) %>%
+  mutate(Env = factor(Env, names(experimental_colors)))
+stopifnot(nrow(strains) == 47)
 
-rownames(tree_metadata) <- tree_metadata$treeNames
-
-# ---- Prepare Bar Plot Data ----
-env_colors <- c(
-  "Cystic Fibrosis"                     = "#F3BA36",
-  "Acute Human Infection"  = "#B6502B",
-  "Environmental"            = "#9CA780"
-)
-
-
-cols <- c("Elastase Production", "Biofilm Fraction", "Growth Rate")
-
-bar_data <- filtered_experimental_metadata %>%
-  filter(treeNames %in% filtered_experimental_tree$tip.label) %>%
-  select(treeNames, all_of(cols))
-
-# Scale bar: 0.001 = 0.1% sequence divergence (1 substitution per 1000 sites)
-scale_width <- 0.001
-
-p.tree <- ggtree(filtered_experimental_tree, layout = "rectangular") %<+% tree_metadata +
+# ---- Plot ----
+p.tree <- ggtree(tree, layout = "rectangular") %<+% as.data.frame(strains) +
   geom_tippoint(aes(color = Env), size = 2) +
-  scale_color_manual(
-    values = env_colors,
-    breaks = c("Cystic Fibrosis", "Acute Human Infection", "Environmental")
+  scale_color_manual(values = experimental_colors, breaks = names(experimental_colors), name = NULL) +
+  geom_treescale(x = 0, y = -2, width = 0.001, linesize = .75, offset = 1, fontsize = 3) +
+  theme(
+    legend.position = "bottom",
+    legend.text = element_text(size = 8),
+    legend.margin = margin(0, 0, 0, 0),
+    legend.box.margin = margin(-10, 0, 0, 0)
   ) +
-  scale_fill_manual(
-    values = env_colors,
-    breaks = c("Cystic Fibrosis", "Acute Human Infection", "Environmental")
-  ) +
-  geom_treescale(
-    x = 0,
-    y = -2,
-    width = scale_width,
-    linesize = 0.75,
-    offset = 1,
-    fontsize = 3
-  ) +
-  geom_fruit(
-    data = bar_data,
-    geom = geom_col,
-    mapping = aes(y = treeNames, x = `Elastase Production`, fill = Env),
-    orientation = "y",
-    axis.params = list(axis = "x", title = "\nElastase\nProduction\nA₄₉₅/OD₆₀₀"),
-    offset = 0.05
-  ) +
-  geom_fruit(
-    data = bar_data,
-    geom = geom_col,
-    mapping = aes(y = treeNames, x = `Growth Rate`, fill = Env),
-    orientation = "y",
-    axis.params = list(axis = "x", title = "\nGrowth\nRate\nµ(h⁻¹)"),
-    offset = 0.05
-  ) +
-  geom_fruit(
-    data = bar_data,
-    geom = geom_col,
-    mapping = aes(y = treeNames, x = `Biofilm Fraction`, fill = Env),
-    orientation = "y",
-    axis.params = list(axis = "x", title = "\nBiofilm\n Fraction"),
-    offset = 0.05
-  )
+  guides(color = guide_legend(nrow = 1, byrow = TRUE))
 
-# ---- Save experimental Tree Plot ----
-ggsave(
-  filename = data_here("00_data", "Figures", "Fig5_experimentalTree_v2.png"),
-  plot = p.tree,
-  width = 8,
-  height = 5,
-  dpi = 300
-)
-
-
+ggsave(output_file, p.tree, width = 4.4, height = 7, dpi = 300, bg = "white")

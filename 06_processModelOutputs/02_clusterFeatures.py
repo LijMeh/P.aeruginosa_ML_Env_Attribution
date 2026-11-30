@@ -3,13 +3,20 @@ Cluster protein sequences for genes evaluated by the blocked models.
 
 Gathers the full set of genes that trainBlocks.py computed SHAP values for
 (one wide-format CSV per genomovar holdout x niche in
-00_data/model_output/SHAP_Values, genes as columns), pulls their protein
-sequences from a reference FASTA, and clusters them with CD-HIT so that
+00_data/Blocked_Models/Clade{A,B}/SHAP_Values, genes as columns), pulls their
+protein sequences from a reference FASTA (featureClusters/*build_protein_reference.py),
+and clusters them with CD-HIT (v4.8 or later, called as `cd-hit` from PATH) so that
 sequence-similar/paralogous genes can be treated as one signal downstream.
 
-Writes 00_data/feature_clusters/clusters.fasta and clusters.fasta.clstr,
-which 03_processShapBestModel.R loads via parse_cdhit_clstr_gene_map() to
-propagate study-bias flags across cluster mates.
+Writes <output-prefix>.fasta and <output-prefix>.fasta.clstr, which
+03_processShapBestModel.R loads via parse_cdhit_clstr_gene_map() to propagate
+study-bias flags across cluster mates.
+
+Run from the repository root, once per clade, for example for Clade A:
+  python 06_processModelOutputs/02_clusterFeatures.py \
+    --reference-fasta $ENV_ATTRIBUTION_DATA/00_data/feature_clusters/CladeA/genes_protein_reference.fasta \
+    --shap-dir $ENV_ATTRIBUTION_DATA/00_data/Blocked_Models/CladeA/SHAP_Values \
+    --output-prefix $ENV_ATTRIBUTION_DATA/00_data/feature_clusters/CladeA/clusters
 """
 
 import argparse
@@ -121,12 +128,12 @@ if __name__ == "__main__":
         help="Protein FASTA with one sequence per gene, headers matching the model's gene names"
     )
     parser.add_argument(
-        "--shap-dir", default="00_data/model_output/SHAP_Values",
-        help="Directory of per-niche SHAP CSVs from trainBlocks.py (default: %(default)s)"
+        "--shap-dir", required=True,
+        help="Directory of per-niche SHAP CSVs from trainBlocks.py (00_data/Blocked_Models/Clade{A,B}/SHAP_Values)"
     )
     parser.add_argument(
-        "--output-prefix", default="00_data/feature_clusters/clusters",
-        help="Output prefix; writes <prefix>.fasta and <prefix>.fasta.clstr (default: %(default)s)"
+        "--output-prefix", required=True,
+        help="Output prefix; writes <prefix>.fasta and <prefix>.fasta.clstr (00_data/feature_clusters/Clade{A,B}/clusters)"
     )
     parser.add_argument("--identity", type=float, default=0.70, help="CD-HIT sequence identity threshold (default: %(default)s)")
     parser.add_argument("--threads", type=int, default=50, help="CPU threads for CD-HIT (default: %(default)s)")

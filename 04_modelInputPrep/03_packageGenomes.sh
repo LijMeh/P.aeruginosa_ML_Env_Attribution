@@ -3,6 +3,14 @@
 # Package Genomes
 # ============================================================================
 # Copies train/test set of genomes for Clades A and B and then zips them.
+#
+# Requires: pigz on PATH.
+# Environment: ENV_ATTRIBUTION_DATA = directory that contains 00_data/
+# Inputs:  00_data/Model_Input/cladeA_metadata_TestTrain.csv, cladeB_metadata_TestTrain.csv
+#          00_data/Genome_Data/genomes/fna_files/filt_genomes/*.fna
+# Output:  00_data/Genome_Data/genomes/fna_files/Train_Test_Splits/Clade{A,B}_{Train,Test}/*.fna.gz
+# Run from the repository root:
+#   bash 04_modelInputPrep/03_packageGenomes.sh
 # ============================================================================
 
 # ============================================================================
@@ -10,16 +18,17 @@
 # ============================================================================
 
 # Path to Clade A metadata with test/train labels
-CladeA="00_data/cladeA_metadata_TestTrain.csv"
+DATA_ROOT="${ENV_ATTRIBUTION_DATA:?Set ENV_ATTRIBUTION_DATA to the directory that contains 00_data}/00_data"
+CladeA="$DATA_ROOT/Model_Input/cladeA_metadata_TestTrain.csv"
 
 # Path to Clade B metadata with test/train labels
-CladeB="00_data/cladeB_metadata_TestTrain.csv"
+CladeB="$DATA_ROOT/Model_Input/cladeB_metadata_TestTrain.csv"
 
 # Source directory containing filtered genomes
-src_dir="00_data/genomes/fna_files/filt_genomes"
+src_dir="$DATA_ROOT/Genome_Data/genomes/fna_files/filt_genomes"
 
 # Destination directory for organized train/test splits
-dest_dir="00_data/genomes/fna_files/Train_Test_Splits"
+dest_dir="$DATA_ROOT/Genome_Data/genomes/fna_files/Train_Test_Splits"
 
 # ============================================================================
 # Copy and Package Genomes

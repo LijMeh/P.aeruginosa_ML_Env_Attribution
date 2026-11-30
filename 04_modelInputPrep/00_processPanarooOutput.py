@@ -1,3 +1,19 @@
+"""Convert a Panaroo gene presence/absence table into the model input table.
+
+Reads gene_presence_absence.Rtab (tab-separated, genes in rows, genomes in
+columns), transposes it to one row per genome, merges genes with identical
+presence/absence patterns into groups (named Gene_Group_<n>; single genes keep
+their name), and removes features present in fewer than 0.1% or more than 99.9%
+of genomes.
+
+Usage (from the repository root):
+  python 04_modelInputPrep/00_processPanarooOutput.py <input_path> <output_path> [rtab_path]
+  input_path  Panaroo output folder (rtab_path defaults to <input_path>/gene_presence_absence.Rtab)
+Outputs (in <output_path>):
+  grouped_gene_presence_absence.csv   all gene groups
+  grouped_gene_info.csv               genes contained in each group
+  ModelInput.csv                      filtered feature table (first column Genome_ID)
+"""
 import pandas as pd
 import numpy as np
 from collections import defaultdict
@@ -5,7 +21,7 @@ import hashlib
 import sys
 
 if len(sys.argv) < 3:
-    print("Usage: python 00_processPanarooOutput.py <input_path> <output_path> [rtab_path]")
+    print("Usage: python 04_modelInputPrep/00_processPanarooOutput.py <input_path> <output_path> [rtab_path]")
     sys.exit(1)
 
 input_path = sys.argv[1]

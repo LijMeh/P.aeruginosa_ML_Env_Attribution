@@ -1,3 +1,20 @@
+"""
+Blocked (leave-one-genomovar-out) cross-validation with XGBoost.
+
+For each genomovar a model is trained on the Train-split genomes of all other genomovars
+(per-model ANOVA selection of the top-k features, optional Optuna hyperparameter search),
+then evaluated on the Train-split genomes of the withheld genomovar only. SHAP values are
+computed for the same genomes. Evaluation and SHAP use a plain DMatrix, so results do not
+depend on which other genomes are in the matrix.
+
+The driver script sets FEATURES, LABELS, SPLITS, HYPOTHESIS (label remapping), NUM_CLASSES,
+MPARAM["num_class"], DROP and SEED as module attributes before calling holdout_loop().
+This module is imported by cladeA_drivers/01_run_one.py and cladeB_drivers/01_run_one.py.
+Requires: xgboost, scikit-learn, optuna, shap, pandas, pyarrow, pyyaml, tqdm (versions in
+environment/ENVIRONMENT.txt).
+"""
+
+import json
 import yaml
 from pathlib import Path
 import pandas as pd
@@ -5,7 +22,7 @@ import re
 import numpy as np
 from typing import Optional, Sequence, Callable
 import copy
-from tqdm import tqdm 
+from tqdm import tqdm
 
 import optuna as opt
 from optuna.trial import Trial, FrozenTrial
@@ -28,6 +45,8 @@ LABELS = Path("")
 SPLITS = Path("")
 HYPOTHESIS_FILE = Path("")
 OUTPUT = Path("")
+SEED = 42        # seed for the fold assignment and for XGBoost (None = not seeded)
+TPE_SEED = 42      # seed of the Optuna sampler; None draws a fresh random seed
 
 # --------------------------------------------------------------------
 # Data loading
@@ -55,10 +74,10 @@ def prep_data(X, labels, splits, drops):
         labels = labels.loc[X.index]
         for l, d in drops.items():
             labels = labels[~labels[l].isin(d)]
-        X = X.loc[labels.index] 
-        splits = splits.loc[labels.index] 
+        X = X.loc[labels.index]
+        splits = splits.loc[labels.index]
 
-    # Make splits  
+    # Make splits
     train_mask = splits["split"] == "Train"
     val_mask = splits["split"] == "Val"
     test_mask = splits["split"] == "Test"
@@ -71,7 +90,7 @@ def prep_data(X, labels, splits, drops):
     y_test = labels[test_mask]
     return {
         "Raw": (X, labels),
-        "Train": (X_train, y_train), 
+        "Train": (X_train, y_train),
         "Val": (X_val, y_val),
         "Test": (X_test, y_test),
         "Features": features
@@ -82,14 +101,17 @@ def read_yaml(path: Path):
     with path.open("r", encoding="utf-8") as f:
         return yaml.safe_load(f)
 
-HYPOTHESIS = read_yaml(HYPOTHESIS_FILE)
-
-NUM_CLASSES = len(set(HYPOTHESIS.values()))
+if HYPOTHESIS_FILE != Path(""):
+    HYPOTHESIS = read_yaml(HYPOTHESIS_FILE)
+    NUM_CLASSES = len(set(HYPOTHESIS.values()))
+else:
+    HYPOTHESIS = {}
+    NUM_CLASSES = 1
 
 # Training device
 GPU_ID = -1
 
-# Model parameters 
+# Model parameters
 MPARAM = {
     "booster": "gbtree",
     "device": "cpu" if GPU_ID < 0 else f"cuda:{GPU_ID}",
@@ -118,13 +140,13 @@ MPARAM = {
     "validate_parameters": None,
 }
 
-# Dmatrix parameters 
+# Dmatrix parameters
 DPARAM = {
     "max_bin": None,
     "n_jobs": -1,
 }
 
-# Training parameters 
+# Training parameters
 TPARAM = {
     "num_boost_round": 100,
     "evals": [],
@@ -151,11 +173,11 @@ HPARAM = {
 }
 
 # --------------------------------------------------------------------
-# Data processing 
+# Data processing
 # --------------------------------------------------------------------
 def label_mapping(HYPOTHESIS, labels):
     remap = {l: HYPOTHESIS.get(l, l) for l in labels["Niche"]}
-    classes = list(dict.fromkeys(remap.values()))
+    classes = sorted(set(HYPOTHESIS.values()))
     le = LabelEncoder().fit(classes)
     encode = lambda c: int(le.transform([c])[0])
     encoder = {l: encode(c) for l, c in remap.items()}
@@ -170,8 +192,8 @@ def decode_labels(decoder, codes):
 
 def best_features(X, y, encoder, k: int = 20000):
     """Reduce features to top k ANOVA F-scores."""
-    # Compute non-constant features
-    non_constant = VarianceThreshold().fit(X, y).get_support()
+    # Compute non-constant features.
+    non_constant = np.var(np.asarray(X, dtype=np.float64), axis=0) > 0
     X = X[:, non_constant]
 
     # Compute high ANOVA F-value features
@@ -207,8 +229,12 @@ def create_dmatrix(
         return DMatrix(**param)
 
 
+def create_eval_dmatrix(X, y, feature_names=None, n_jobs=-1, **_):
+    return DMatrix(X, label=y, feature_names=feature_names, nthread=n_jobs)
+
+
 # --------------------------------------------------------------------
-# Hyperparameter Tuning
+# Hyperparameter Tuning (skipped when HPARAM["optimize"] == 0)
 # --------------------------------------------------------------------
 class Fold(object):
     def __init__(self, X: np.ndarray, y: np.ndarray):
@@ -224,47 +250,34 @@ class Fold(object):
         X = self.X[~self.mask]
         y = self.y[~self.mask]
         w = compute_sample_weight(class_weight="balanced", y=y)
-        return create_dmatrix(X, y, weight=w)
+        return create_dmatrix(X, y, weight=w, **DPARAM)
 
     @property
     def validate(self) -> xgb.DMatrix:
         X = self.X[self.mask]
         y = self.y[self.mask]
-        return create_dmatrix(X, y)
+        return create_eval_dmatrix(X, y, **DPARAM)
 
 
 def stratified_kfold(
-    encoder, 
-    X: np.ndarray, 
-    y: pd.DataFrame, 
+    y: np.ndarray,
+    X: np.ndarray,
     splits: int = 5
     ) -> list[Fold]:
-    """Split data into k folds with uniform class proportions."""
-    features = best_features(X, y, encoder)
-    X = X[:, features]
-    y = encoder(y)
+    """Split samples into k folds with uniform class proportions."""
+    rng = np.random.default_rng(SEED)
     folds = [Fold(X, y) for _ in range(splits)]
-
-    for code in range(len(label_group.classes)):
-        # Find instances of category in data
-        idx = np.argwhere(y == code)
-        # Evenly split instances randomly
-        np.random.shuffle(idx)
-        idxs = np.array_split(idx, splits)
-        # Extend current folds with new category
-        for fold, idx in zip(folds, idxs):
-            fold.extend(idx)
-
+    for code in np.unique(y):
+        idx = np.flatnonzero(y == code)
+        rng.shuffle(idx)
+        for fold, part in zip(folds, np.array_split(idx, splits)):
+            fold.extend(part)
     return folds
 
 
 def print_trial(_: Study, trial: FrozenTrial):
-    """Helper utility to view trial statistics."""
-    click.echo(f"Trial {trial.number}:")
-    click.echo(f"  Value: {trial.value}")
-    click.echo(f"  Params: ")
-    for key, value in trial.params.items():
-        click.echo(f"    {key}: {value}")
+    print(f"Trial {trial.number}: value={trial.value}, params={trial.params}", flush=True)
+
 
 def sample_hparam(trial: Trial):
     return {
@@ -283,68 +296,79 @@ def sample_hparam(trial: Trial):
         ),
     }
 
+def model_params(hparam: dict) -> dict:
+    """Booster parameters for a hyperparameter set, including the seed when SEED is set."""
+    return MPARAM | DPARAM | hparam | ({"seed": SEED} if SEED is not None else {})
+
+
+def objective(trial: Trial, folds: list[Fold]) -> float:
+    """Median accuracy across the folds for one sampled hyperparameter set."""
+    params = model_params(sample_hparam(trial))
+    scores = []
+    for fold in folds:
+        model = xgb.train(params, fold.train, xgb_model=None, **TPARAM)
+        dvalid = fold.validate
+        scores.append(accuracy_score(dvalid.get_label(), model.predict(dvalid)))
+    return float(np.median(scores))
+
+
 def optimize(
-    encoder,
     hparam: dict,
     X: np.ndarray,
-    y: pd.DataFrame,
-    gpu_id: int,
-    verbose: bool,
+    y: np.ndarray,
+    verbose: bool = False,
 ):
-    """Optimize hyperparameters using cross-validation."""
-    # Set verbosity
+    """Bayesian hyperparameter search (Optuna, TPE sampler) scored by median fold accuracy.
+
+    The first trial is the baseline hyperparameter set in `hparam`; `hparam["optimize"]`
+    is the total number of trials. X holds the already selected features, y the encoded labels.
+    """
     log_kind = opt.logging.INFO if verbose else opt.logging.WARNING
     log_callback = [print_trial] if verbose else []
     opt.logging.set_verbosity(log_kind)
 
-    # Build optimizer
     pruner = opt.pruners.MedianPruner(n_warmup_steps=10)
-    sampler = opt.samplers.TPESampler(seed=42)
+    sampler = opt.samplers.TPESampler(seed=TPE_SEED)
     study = opt.create_study(
         study_name="optuna-optimizer",
         direction="maximize",
         pruner=pruner,
         sampler=sampler,
     )
-
-    # Initialize trials with default hparams and folds
-    study.enqueue_trial(dict(**hparam))
-    folds = stratified_kfold(encoder, X, y, splits=5)
-
-    # Optimize hyperparameters
+    study.enqueue_trial({k: v for k, v in hparam.items() if k != "optimize"})
+    folds = stratified_kfold(y, X, splits=5)
     study.optimize(
-        lambda trial: objective(trial, label_group, folds, gpu_id),
+        lambda trial: objective(trial, folds),
         n_trials=hparam["optimize"],
-        n_jobs=-1,
+        n_jobs=1,
         callbacks=log_callback,
-        show_progress_bar=verbose,
+        show_progress_bar=False,
     )
+    return study.best_params | {"optimize": hparam["optimize"]}
 
-    best = study.best_params | {"optimize": hparam["optimize"]}
-    return best
 
 # --------------------------------------------------------------------
 # Training
 # --------------------------------------------------------------------
-def train( 
-    X: np.ndarray, 
+def train(
+    X: np.ndarray,
     features: np.ndarray,
-    y: pd.DataFrame, 
-    k: int, 
+    y: pd.DataFrame,
+    k: int,
     encoder: Callable,
     hparam: dict
     ):
-    # Tune hyperparameters if specified
-
-    # Filter features 
     y = encode_labels(encoder, y)
     top_features = best_features(X, y, encoder, k)
     X = X[:, top_features]
     f = features[top_features].tolist()
-    w = compute_sample_weight(class_weight="balanced", y=y)
 
+    if hparam.get("optimize", 0) > 0:
+        hparam = optimize(hparam, X, y)
+
+    w = compute_sample_weight(class_weight="balanced", y=y)
     dtrain = create_dmatrix(X, y, f, w, **DPARAM)
-    params = MPARAM | DPARAM | hparam
+    params = model_params(hparam)
 
     clf = xgb.train(
             params,
@@ -352,12 +376,14 @@ def train(
             xgb_model=None,
             **TPARAM,
         )
-    return top_features, clf
+    return top_features, clf, hparam
 
 
 # --------------------------------------------------------------------
 # Evaluation
 # --------------------------------------------------------------------
+# Despite its name, this returns the support-weighted F1 (average="weighted"): the mean of the per-class F1
+# scores weighted by class size. It is stored in the output column "Micro F1" and reported as the weighted F1.
 def micro_f1_score(true, pred) -> float:
     return metrics.f1_score(true, pred, average="weighted")
 
@@ -375,7 +401,7 @@ def balanced_accuracy_score(true, pred) -> float:
 
 def eval(
     clf,
-    X: np.ndarray, 
+    X: np.ndarray,
     y: pd.DataFrame,
     top_features: np.ndarray,
     encoder: Callable,
@@ -384,7 +410,7 @@ def eval(
     X = X[:, top_features]
     y = encode_labels(encoder, y)
     f = clf.feature_names
-    deval = create_dmatrix(X, y, f, **DPARAM)
+    deval = create_eval_dmatrix(X, y, f, **DPARAM)
     true = deval.get_label()
     pred = clf.predict(deval)
     metrics = map(lambda dist: dist(true, pred), metrics)
@@ -392,15 +418,18 @@ def eval(
 
 
 # --------------------------------------------------------------------
-# Analysis 
+# Analysis
 # --------------------------------------------------------------------
-def filter_genomovars(labels: pd.DataFrame, threshold: int = 50, genomovar_col: str = "Cluster"): 
+def filter_genomovars(labels: pd.DataFrame, splits: Optional[pd.DataFrame] = None, genomovar_col: str = "Cluster"):
+    """Genomovars to hold out: every genomovar with at least one genome in `labels`.
+
+    If `splits` (a frame with a "split" column, indexed like `labels`) is given, only
+    genomovars with at least one Train-split genome are returned.
     """
-    Get genomovars from labels and return them based on a sample threshold. 
-    Groups with a tiny number of samples are unreliable for evaluation. 
-    """
-    all_genomovar = labels[genomovar_col].unique()
-    return [g for g in all_genomovar if (labels[genomovar_col] == g).sum()]
+    if splits is not None:
+        labels = labels[splits.reindex(labels.index)["split"].eq("Train")]
+    return list(labels[genomovar_col].unique())
+
 
 def calculate_shap(
     model,
@@ -411,36 +440,39 @@ def calculate_shap(
     feature_names,
     dparam
     ):
-    # Set model and inputs 
-    # trained_error = "Model is untrained - cannot calculate SHAP values"
-    # assert not (model.clf is None or model.features is None), trained_error
+    # Set model and inputs
     X = X[:, features]
     X = X.reshape(X.shape[0], X.shape[-1])
     y = encode_labels(encoder, y)
     f = feature_names
-    dmatrix = create_dmatrix(X, y, f, **dparam)
+    dmatrix = create_eval_dmatrix(X, y, f, **dparam)
     # Shap explanation
     explainer = shap.TreeExplainer(model)
     explanation = explainer(dmatrix)
-    explanation.data = explanation.data.toarray()
+    explanation.data = explanation.data.toarray() if hasattr(explanation.data, "toarray") else explanation.data
     explanation.feature_names = f
     return explanation
 
 def shap_to_df(
     model,
     name,
-    explanation, 
-    labels: pd.DataFrame, 
-    save_path: Path
+    explanation,
+    labels: pd.DataFrame,
+    save_path: Path,
+    decoder: Optional[dict] = None,
     ):
     """
-    Saves the SHAP values of an evaluated model. SHAP values are saved 
-    as a set csv file. 1 csv for every label the model classifies to. 
+    Saves the SHAP values of an evaluated model. SHAP values are saved
+    as a set csv file. 1 csv for every label the model classifies to.
     So, if there are 10 classes and 1000 samples, there will be 10 csv
-    files with 1000 samples worth of SHAP values each. 
+    files with 1000 samples worth of SHAP values each.
     """
-    remap = {l: HYPOTHESIS.get(l, l) for l in labels["Niche"]}
-    classes = list(dict.fromkeys(remap.values()))
+    if decoder is not None:
+        classes_by_code = decoder
+    else:
+        remap = {l: HYPOTHESIS.get(l, l) for l in labels["Niche"]}
+        classes = sorted(dict.fromkeys(remap.values()))
+        classes_by_code = dict(enumerate(classes))
     genomes = labels.index
     n_labels = explanation.values.shape[2]
     all_frames = []
@@ -448,33 +480,34 @@ def shap_to_df(
         col_names = explanation.feature_names
         frame = pd.DataFrame(explanation.values[:,:,n], columns=col_names)
         frame.index = genomes
-        frame.to_csv(save_path / 'shap_features_{}_niche_{}.csv'.format(name, sorted(classes)[n].replace("/", "-")))
+        frame.to_csv(save_path / 'shap_features_{}_niche_{}.csv'.format(name, classes_by_code[n].replace("/", "-")))
         all_frames.append(frame)
     return all_frames
 
 def holdout_loop(
     hparam: dict,
     holdout_genomovars: list[str],
-    output: str | Path
+    output: str | Path,
+    metrics_stem: str = "holdout_stats",
     ):
     """
-    Trains a model for each genomovar provided in ``holdout_genomovars``. Each 
-    model is trained blind to the reference genomovar so it can be evaluated on it 
-    after. This allows us to determine if the models are able to generalize to unseen
-    genomovars. After evaluation, SHAP values are calculated to determine feature 
-    importance for different environment niches. 
+    Trains a model for each genomovar in ``holdout_genomovars``, blind to that genomovar,
+    and evaluates it on the Train-split genomes of the withheld genomovar only. SHAP values
+    are calculated for the same genomes, one csv per environment class.
 
     Args:
-        hparam (dict): Model hyperparameters 
-        holdout_genomovars (list[str]): List of genomovars to filter to 
+        hparam (dict): Model hyperparameters; ``hparam["optimize"] > 0`` runs a per-model search
+        holdout_genomovars (list[str]): Genomovars to withhold, one model each
         output (str | Path): Folder for output artifacts
+        metrics_stem (str): Filename stem of the metrics parquet/csv written by this call
     """
-    output = Path(output) # str to Path if needed
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
     loaded_data = load_data(FEATURES, LABELS, SPLITS)
-    # Find all genomovars across all labels 
-    all_genomovar = loaded_data["Labels"]['Cluster'].unique().tolist()
-    single_cluster_filter = copy.deepcopy(DROP)     # A filter that removes the target genomovar  
-    holdout_filter = copy.deepcopy(DROP)            # A filter that removes all non-target genomovar 
+    all_genomovar = loaded_data["Labels"]["Cluster"].unique().tolist()
+    features = loaded_data["Features"].columns.to_numpy()
+    single_cluster_filter = copy.deepcopy(DROP)     # removes the withheld genomovar
+    holdout_filter = copy.deepcopy(DROP)            # removes every genomovar except the withheld one
 
     metrics_df = pd.DataFrame(
         columns=[
@@ -487,65 +520,34 @@ def holdout_loop(
             ]
         )
     for genomovar in tqdm(holdout_genomovars):
-        # Load data splits for all data not in `genomovar`
         single_cluster_filter["Cluster"] = [genomovar]
         holdout_filter["Cluster"] = [alt_g for alt_g in all_genomovar if alt_g != genomovar]
         main_data = prep_data(loaded_data["Features"], loaded_data["Labels"], loaded_data["Splits"], single_cluster_filter)
         X_train, y_train = main_data["Train"]
-        X_val, y_val = main_data["Val"]
         encoder, decoder = label_mapping(HYPOTHESIS, y_train)
-        features = data_sets["Features"]
 
-        # Train the current model
-        top_features, model = train(
-            X_train, 
+        top_features, model, hparam_used = train(
+            X_train,
             features,
-            y_train, 
-            k = 20000, 
-            encoder = encoder, 
+            y_train,
+            k = 20000,
+            encoder = encoder,
             hparam = hparam
         )
 
-        model.save_model(f"{genomovar}_holdout.ubj")
+        model.save_model(str(output / f"{genomovar}_holdout.ubj"))
+        with open(output / f"{genomovar}_holdout_hparam.json", "w") as fh:
+            json.dump(hparam_used, fh)
 
-        pred, (f1, mf1, acc, bacc) = eval(
-            model,
-            X_val, 
-            y_val,
-            top_features,
-            encoder,
-            micro_f1_score,
-            macro_f1_score,
-            accuracy_score,
-            balanced_accuracy_score
-            )
-
-        true = encode_labels(encoder, y_val)
-        true_labels = y_val
-        pred_labels = decode_labels(decoder, pred)
-
-        metrics_df.loc[genomovar + "_baseline"] = [
-            f1,
-            mf1,
-            acc,
-            bacc,
-            str(list(true_labels)),
-            str(list(pred_labels)),
-        ]
-
-        # Load the target genomovar 
         holdout_data = prep_data(loaded_data["Features"], loaded_data["Labels"], loaded_data["Splits"], holdout_filter)
-        # Stack all samples for validation 
-        X_holdout = np.vstack((holdout_data["Train"][0], holdout_data["Val"][0], holdout_data["Test"][0]))
-        y_holdout = pd.concat([holdout_data["Train"][1], holdout_data["Val"][1], holdout_data["Test"][1]])
-
+        X_holdout, y_holdout = holdout_data["Train"]
         if len(y_holdout) == 0:
-            print(f"{genomovar} has no samples in Clade A - skipping")
+            print(f"{genomovar} has no Train-split genomes - skipping")
             continue
 
         pred, (f1, mf1, acc, bacc) = eval(
             model,
-            X_holdout, 
+            X_holdout,
             y_holdout,
             top_features,
             encoder,
@@ -555,98 +557,33 @@ def holdout_loop(
             balanced_accuracy_score
             )
 
-        true = encode_labels(encoder, y_holdout)
-        true_labels = y_holdout
         pred_labels = decode_labels(decoder, pred)
-
         metrics_df.loc[genomovar + "_holdout"] = [
             f1,
             mf1,
             acc,
             bacc,
-            str(list(true_labels)),
+            str(list(y_holdout["Niche"].map(lambda l: HYPOTHESIS.get(l, l)))),
             str(list(pred_labels)),
         ]
 
-        # Perform SHAP evaluation on all validation samples - holdout + baseline 
-        X_full_eval = np.vstack((X_val, X_holdout))
-        y_full_eval = pd.concat([y_val, y_holdout])
         shap_values = calculate_shap(
             model,
             encoder,
-            X_full_eval,
-            y_full_eval,
+            X_holdout,
+            y_holdout,
             top_features,
             features[top_features].tolist(),
             DPARAM
         )
-
-        # Save SHAP values 
         shap_to_df(
             model,
             genomovar,
-            shap_values, 
-            y_full_eval, 
-            output
+            shap_values,
+            y_holdout,
+            output,
+            decoder=decoder,
             )
 
-    # Save metrics across all holdouts 
-    metrics_df.to_parquet(output / "holdout_stats.parquet")
-
-
-if __name__ == "__main__":
-    loaded_data = load_data(FEATURES, LABELS, SPLITS)
-    data_sets = prep_data(loaded_data["Features"], loaded_data["Labels"], loaded_data["Splits"], DROP)
-    X_train, y_train = data_sets["Train"]
-    features = data_sets["Features"]
-    encoder, decoder = label_mapping(HYPOTHESIS, y_train)
-
-    if HPARAM["optimize"] > 0:
-        hparam = optimize(
-            encoder,
-            HPARAM,
-            X_train,
-            y_train,
-            GPU_ID,
-            verbose=True,
-        )
-    else:
-        hparam = HPARAM
-
-    # top_features, model = train(
-    #     X_train, 
-    #     features,
-    #     y_train, 
-    #     k = 20000, 
-    #     encoder = encoder, 
-    #     hparam = hparam
-    # )
-    # model.save_model("test_xgboost.ubj")
-
-    # X_test, y_test = data_sets["Val"]
-    # pred, (f1, mf1, acc, bacc) = eval(
-    #     model,
-    #     X_test, 
-    #     y_test,
-    #     top_features,
-    #     encoder,
-    #     micro_f1_score,
-    #     macro_f1_score,
-    #     accuracy_score,
-    #     balanced_accuracy_score
-    #     )
-
-    # print(f"Micro F1: {f1}")
-    # print(f"Macro F1: {mf1}")
-    # print(f"Accuracy: {acc}")
-    # print(f"Balanced Accuracy: {bacc}\n")
-
-    threshold=50
-    holdout_genomovars = filter_genomovars(loaded_data["Labels"], threshold)
-    print(f"Found {len(holdout_genomovars)} genomovars with > {threshold} samples.")
-
-    holdout_loop(
-        hparam,
-        holdout_genomovars=holdout_genomovars,
-        output=OUTPUT,
-        )
+    metrics_df.to_parquet(output / f"{metrics_stem}.parquet")
+    metrics_df.to_csv(output / f"{metrics_stem}.csv")

@@ -4,14 +4,23 @@
 # ============================================================================
 # This script splits genomes into clades based on the highest ANI value match
 # to the three reference genomes (PA7, PA14, and PAO1).
+#
+# Environment: ENV_ATTRIBUTION_DATA = directory that contains 00_data/
+# Input:   00_data/ANI_Clusters/fastANI_output/reference_Output.txt
+#          fastANI output of every genome against the three references
+#          (tab-separated, no header: reference, genome, ANI, matches, fragments)
+# Output:  00_data/ANI_Clusters/fastANI_output/cladeAssignment.csv (Genome, Clade, ANI)
+# Run from the repository root:
+#   bash 03_pangenomics/04_assignClades.sh
 # ============================================================================
 
 # ============================================================================
 # Set Paths
 # ============================================================================
 
-input_file="/00_data/fastANI_output/reference_Output.txt"
-output_file="/00_data/fastANI_output/cladeAssignment.csv"
+DATA_ROOT="${ENV_ATTRIBUTION_DATA:?Set ENV_ATTRIBUTION_DATA to the directory that contains 00_data}/00_data"
+input_file="$DATA_ROOT/ANI_Clusters/fastANI_output/reference_Output.txt"
+output_file="$DATA_ROOT/ANI_Clusters/fastANI_output/cladeAssignment.csv"
 
 # ============================================================================
 # Identify Clade Groups

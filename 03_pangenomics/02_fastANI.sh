@@ -4,6 +4,15 @@
 # ============================================================================
 # This script takes the genomes and runs fastANI to compare them to each other.
 # If some genomes have already been run, it will only add to the existing output.
+#
+# Requires: fastANI on PATH.
+# Environment: ENV_ATTRIBUTION_DATA = directory that contains 00_data/
+#   THREADS  number of fastANI threads (default 24)
+# Inputs:  00_data/Genome_Data/genomes/fna_files/filt_genomes/*.fna   query genomes
+#          00_data/Genome_Data/existing_genomes/   optional genomes already compared
+# Output:  00_data/ANI_Clusters/fastANI_output/output_fastani.txt (plus genome lists)
+# Run from the repository root:
+#   bash 03_pangenomics/02_fastANI.sh
 # ============================================================================
 
 # ============================================================================
@@ -11,15 +20,16 @@
 # ============================================================================
 
 # Directory containing the new .fna files to use as query
-source_directory="/00_data/genomes/fna_files/filt_genomes"
+DATA_ROOT="${ENV_ATTRIBUTION_DATA:?Set ENV_ATTRIBUTION_DATA to the directory that contains 00_data}/00_data"
+source_directory="$DATA_ROOT/Genome_Data/genomes/fna_files/filt_genomes"
 
 # Directory to store the fastANI output
-output_directory="/00_data/fastANI_output"
+output_directory="$DATA_ROOT/ANI_Clusters/fastANI_output"
 
 # Directory with genomes already run through fastANI (optional)
 # If provided, query genomes will be compared against existing + new genomes as reference.
 # If left empty, pairwise fastANI will run on all genomes in source_directory only.
-existing_genome_directory="/00_data/existing_genomes"
+existing_genome_directory="$DATA_ROOT/Genome_Data/existing_genomes"
 
 # ============================================================================
 # Run fastANI
@@ -58,4 +68,4 @@ else
 fi
 
 # Run fastANI with the query list against the reference list
-fastANI --ql "$query_list" --rl "$reference_list" -o "$output_directory/fastani_output.txt" -t 24
+fastANI --ql "$query_list" --rl "$reference_list" -o "$output_directory/output_fastani.txt" -t "${THREADS:-24}"

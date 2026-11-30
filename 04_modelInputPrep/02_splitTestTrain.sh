@@ -6,6 +6,14 @@
 # a column to metadata to indicate train/test assignment for each clade.
 # The split is performed separately for each niche to ensure representation 
 # in both sets.
+#
+# Environment: ENV_ATTRIBUTION_DATA = directory that contains 00_data/
+# Input:   00_data/Model_Input/aniMetadata.csv
+# Outputs: 00_data/Model_Input/cladeA_metadata_TestTrain.csv
+#          00_data/Model_Input/cladeB_metadata_TestTrain.csv
+#          00_data/Model_Input/testTrainMetadata.csv  (all genomes, with Test_Train)
+# Run from the repository root:
+#   bash 04_modelInputPrep/02_splitTestTrain.sh
 # ============================================================================
 
 # ============================================================================
@@ -13,16 +21,17 @@
 # ============================================================================
 
 # Path to metadata
-metadata="00_data/aniMetadata.csv"
+DATA_ROOT="${ENV_ATTRIBUTION_DATA:?Set ENV_ATTRIBUTION_DATA to the directory that contains 00_data}/00_data"
+metadata="$DATA_ROOT/Model_Input/aniMetadata.csv"
 
 # Output file for Clade A with test/train labels
-CladeA_OutputFile="00_data/cladeA_metadata_TestTrain.csv"
+CladeA_OutputFile="$DATA_ROOT/Model_Input/cladeA_metadata_TestTrain.csv"
 
 # Output file for Clade B with test/train labels
-CladeB_OutputFile="00_data/cladeB_metadata_TestTrain.csv"
+CladeB_OutputFile="$DATA_ROOT/Model_Input/cladeB_metadata_TestTrain.csv"
 
 # Output metadata
-output_metadata="00_data/testTrainMetadata.csv"
+output_metadata="$DATA_ROOT/Model_Input/testTrainMetadata.csv"
 
 # ============================================================================
 # Split Test Train

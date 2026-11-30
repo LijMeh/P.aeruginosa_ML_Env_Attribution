@@ -3,8 +3,18 @@
 # Script to run CheckM on downloaded genomes for P. aeruginosa
 # ============================================================================
 # This script runs CheckM on the downloaded genome sequences to assess their quality.
-# This is not USUALLY strictly neccessary, as most genomes on NCBI currently have
-# checkM quality and completeness data already available.
+# CheckM is optional: most genomes on NCBI already carry CheckM completeness and
+# contamination values.
+#
+# Requires: CheckM on PATH (with its reference data directory).
+# Environment: ENV_ATTRIBUTION_DATA = directory that contains 00_data/
+#   CHECKM_DATA_PATH (optional) CheckM reference data; default 00_data/Genome_Data/checkM
+# Inputs:  00_data/Genome_Data/genomes/ncbi_dataset/data/  (01_downloadGenomes.sh)
+#          00_data/Genome_Data/pAeruginosa.ms              CheckM marker set file
+# Outputs: 00_data/Genome_Data/genomes/fna_files/unfilt_genomes/  genomes renamed GCA_<n>_<v>.fna
+#          00_data/Genome_Data/genomes/fna_files/CheckM_Output/output.tsv
+# Run from the repository root:
+#   bash 02_genomeQC/02_checkM.sh
 # ============================================================================
 
 # ============================================================================
@@ -12,9 +22,10 @@
 # ============================================================================
 
 # Directory containing the folders with .fna files
-source_directory="/00_data/genomes/ncbi_dataset/data"
+DATA_ROOT="${ENV_ATTRIBUTION_DATA:?Set ENV_ATTRIBUTION_DATA to the directory that contains 00_data}/00_data"
+source_directory="$DATA_ROOT/Genome_Data/genomes/ncbi_dataset/data"
 # Directory to copy the .fna files to
-destination_directory="/00_data/genomes/fna_files"
+destination_directory="$DATA_ROOT/Genome_Data/genomes/fna_files"
 
 # ============================================================================
 # Relocate Genomes
@@ -70,15 +81,15 @@ done
 # ============================================================================
 # Run checkM 
 # ============================================================================
-# This assumes there are a "reasonable" number of genomes to process, if you're 
-# running 10K+ genomes you want to batch the files.  
-# Make sure your checkM reference data is exported as a variable `export CHECKM_DATA_PATH=/00_data/checkM`
+# All genomes are processed in one CheckM run; for more than about 10,000 genomes,
+# split the files into batches.
+# CheckM reference data is read from CHECKM_DATA_PATH (default: 00_data/Genome_Data/checkM).
 
-reference_file="/00_data/pAeruginosa.ms"
+reference_file="$DATA_ROOT/Genome_Data/pAeruginosa.ms"
 
 cd $destination_directory
 
-export CHECKM_DATA_PATH="/00_resources/checkM"
+export CHECKM_DATA_PATH="${CHECKM_DATA_PATH:-$DATA_ROOT/Genome_Data/checkM}"
 
 binpath="$destination_directory/unfilt_genomes"
 output="$destination_directory/CheckM_Output"

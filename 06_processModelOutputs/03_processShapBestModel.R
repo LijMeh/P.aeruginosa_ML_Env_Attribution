@@ -3,6 +3,20 @@
 # ============================================================================
 # This script processes SHAP values, breadth, and study bias metrics to determine 
 # which features to use for the final model.  
+#
+# Inputs (under $ENV_ATTRIBUTION_DATA/00_data/, for the clade given in CLADE):
+#   Model_Input/Clade<CLADE>/blockedModelInputMetadata.csv   genome metadata (Test_Train, Niche, Assembly Submitter, ...)
+#   Model_Input/ModelInput_NoDuplicates.csv                   presence/absence feature table
+#   Blocked_Models/Clade<CLADE>/SHAP_Values/                  per-genomovar, per-niche SHAP files from trainBlocks.py
+#   feature_clusters/Clade<CLADE>/clusters.fasta.clstr        CD-HIT clusters of the features (02_clusterFeatures.py)
+# Outputs (Gene_Filter_Results/Clade<CLADE>/importance_<IMPORTANCE_T>/):
+#   niche_results_raw.rds, blocked_breadth.rds, niche_results_all_failed_passed_flat.rds,
+#   niche_results.rds (final gene set per environment), Filtered_Features/niche_<environment>.csv
+# Environment variables:
+#   ENV_ATTRIBUTION_DATA  directory that contains 00_data/
+#   CLADE                 A or B (required)
+#   IMPORTANCE_T          importance threshold on mean |SHAP| for the bias and breadth calls and for inclusion (default 0.001; 0 = no threshold)
+# Usage (from the repository root): CLADE=A Rscript 06_processModelOutputs/03_processShapBestModel.R
 # ============================================================================
 
 # ============================================================================
@@ -10,19 +24,40 @@
 # ============================================================================
 
 ## ---- Load Required Packages ----
-library(install.load)
-install_load("here")
+library(here)
 
-source(here("00_R_configs", "config.R"))
 source(here("00_R_configs", "config.R"))
 source(here("00_R_configs", "00_setup.R"))
 
+## ---- Importance threshold (mean abs SHAP) for the bias and breadth calls and for inclusion ----
+IMPORTANCE_T <- as.numeric(Sys.getenv("IMPORTANCE_T", "0.001"))
+stopifnot(is.finite(IMPORTANCE_T), IMPORTANCE_T >= 0)
+importance_ok <- function(x, threshold) {
+  if (threshold <= 0) return(rep(TRUE, length(x)))
+  !is.na(x) & x >= threshold
+}
+cat(sprintf("Importance threshold: %g\n", IMPORTANCE_T))
+
+## ---- Clade and result folder ----
+CLADE <- Sys.getenv("CLADE")
+stopifnot(CLADE %in% c("A", "B"))
+clade_name <- paste0("Clade", CLADE)
+filter_dir <- data_here("00_data", "Gene_Filter_Results", clade_name, sprintf("importance_%g", IMPORTANCE_T))
+dir.create(filter_dir, recursive = TRUE, showWarnings = FALSE)
+
 ## ---- Load Data Files ----
 
-metadata <- read.csv(data_here("00_data", "blockedModelInputMetadata.csv"))
+metadata <- read.csv(data_here("00_data", "Model_Input", clade_name, "blockedModelInputMetadata.csv"), check.names = FALSE)
+metadata$Genome_ID <- gsub(".", "_", metadata$Genome_ID, fixed = TRUE)
 
-shap_dir <- data_here("00_data", "model_output", "SHAP_Values")
-model_input_path <- data_here("00_data", "model_input", "ModelInput_NoDuplicates.csv")
+# Genomes used in the study: the Train-split genomes listed in the metadata
+genomes_in_study <- metadata %>%
+  filter(Test_Train == "Train") %>%
+  pull(Genome_ID) %>%
+  unique()
+
+shap_dir <- data_here("00_data", "Blocked_Models", clade_name, "SHAP_Values")
+model_input_path <- data_here("00_data", "Model_Input", "ModelInput_NoDuplicates.csv")
 
 ## ---- Define Niche remapping ----
 niche_map <- c(
@@ -38,7 +73,6 @@ niche_map <- c(
   "Ocean" = "Aquatic",
   "Hospital Environment" = "Hospital",
   "Hospital.Environment" = "Hospital",
-  "Hospital.Enviornment" = "Hospital",
   "Rectal/Feces" = "Fecal",
   "Rectal-Feces" = "Fecal"
 )
@@ -163,8 +197,11 @@ prepare_niche_metadata <- function(metadata, niche_remapped, genomes_in_shap) {
   # 1. Actually IN this niche (for breadth and study bias)
   # 2. Present in the SHAP data (were evaluated)
   
+  # The Aquatic class contains Aquatic and Ocean genomes
+  niches_in_class <- if (niche_remapped == "Aquatic") c("Aquatic", "Ocean") else niche_remapped
+
   meta_subset <- metadata %>%
-    filter(Niche == niche_remapped, 
+    filter(Niche %in% niches_in_class, 
            Genome_ID %in% genomes_in_shap)
   
   cat(sprintf("Metadata subset for niche %s: %d genomes\n", 
@@ -494,6 +531,18 @@ process_niche <- function(niche, shap_dir, model_input_path, metadata, genomes_i
   ))
 }
 
+# Remove genes from every slot of every niche result
+filter_niche_results_globally <- function(niche_results, genes_to_remove) {
+  lapply(niche_results, function(x) {
+    for (slot in c("combined_data", "shap_stats", "gene_breadth", "study_bias")) {
+      if (!is.null(x[[slot]]) && is.data.frame(x[[slot]]) && "gene" %in% names(x[[slot]])) {
+        x[[slot]] <- x[[slot]] %>% filter(!gene %in% genes_to_remove)
+      }
+    }
+    x
+  })
+}
+
 # ============================================================================
 # Process all niches
 # ============================================================================
@@ -501,7 +550,7 @@ process_niche <- function(niche, shap_dir, model_input_path, metadata, genomes_i
 ## ---- List SHAP files ----
 shap_files_list <- list.files(
   path = shap_dir,
-  pattern = "\\.csv$",     # all CSVs (tighten if your dir has other CSVs)
+  pattern = "\\.csv$",     # all CSV files in the SHAP folder
   full.names = TRUE,
   recursive = TRUE
 )
@@ -518,8 +567,8 @@ niche_results <- setNames(
   lapply(unique_niches_raw, function(niche) {
     process_niche(
       niche = niche,
-      shap_dir = shap_dir,                 # (make sure shap_dir == where the SHAP files actually are)
-      model_input = model_input_path,      # your process_niche currently accepts a path here
+      shap_dir = shap_dir,                 # folder with the SHAP files of the blocked models
+      model_input = model_input_path,      # process_niche() reads the model input table from this path
       metadata = metadata,
       genomes_in_study = genomes_in_study,
       filter_mode = "common",
@@ -603,7 +652,7 @@ if (nrow(na_summary_df) > 0) {
 
 niche_results 
 
-saveRDS(niche_results, data_here("00_data/model_output/", "niche_results_raw.rds"))
+saveRDS(niche_results, file.path(filter_dir, "niche_results_raw.rds"))
 
 # USE THESE for the breadth calculation for comparing to the "full" model
 niche_results_flat <- lapply(names(niche_results), function(nm) {
@@ -611,14 +660,14 @@ niche_results_flat <- lapply(names(niche_results), function(nm) {
     mutate(Env = nm, .after = gene)
 }) %>% bind_rows()
 
-saveRDS(niche_results_flat, data_here("00_data/model_output/", "blocked_breadth.rds"))
+saveRDS(niche_results_flat, file.path(filter_dir, "blocked_breadth.rds"))
 
 # ============================================================================
 # Helper functions to identify and remove globally biased genes
 # ============================================================================
 
 ## ---- Identify Globally Biased Genes ----
-get_globally_biased_genes <- function(niche_results) {
+get_globally_biased_genes <- function(niche_results, min_importance = 0) {
   # Returns a list with three data frames: biased, potential, and no
   
   biased_df <- dplyr::bind_rows(lapply(names(niche_results), function(nm) {
@@ -627,7 +676,7 @@ get_globally_biased_genes <- function(niche_results) {
     if (is.null(df) || nrow(df) == 0) return(NULL)
     
     df %>%
-      dplyr::filter(study_bias == "Biased") %>%
+      dplyr::filter(study_bias == "Biased", importance_ok(mean_abs_shap, min_importance)) %>%
       dplyr::transmute(
         gene = gene,
         Biased_In_Niche = nm
@@ -640,7 +689,7 @@ get_globally_biased_genes <- function(niche_results) {
     if (is.null(df) || nrow(df) == 0) return(NULL)
     
     df %>%
-      dplyr::filter(study_bias == "Potential") %>%
+      dplyr::filter(study_bias == "Potential", importance_ok(mean_abs_shap, min_importance)) %>%
       dplyr::transmute(
         gene = gene,
         Potential_In_Niche = nm
@@ -742,31 +791,19 @@ expand_biased_to_cluster_mates <- function(biased_genes, potential_genes, gene_c
   )
 }
 
-filter_niche_results_globally <- function(niche_results, genes_to_remove) {
-  lapply(niche_results, function(x) {
-    for (slot in c("combined_data", "shap_stats", "gene_breadth", "study_bias")) {
-      if (!is.null(x[[slot]]) && is.data.frame(x[[slot]]) && "gene" %in% names(x[[slot]])) {
-        x[[slot]] <- x[[slot]] %>% filter(!gene %in% genes_to_remove)
-      }
-    }
-    x
-  })
-}
 
 # ============================================================================
 # Run Global Filtering of Biased Genes
 # ============================================================================
 
-niche_results_flat <- readRDS(data_here("00_data/model_output/", "blocked_breadth.rds"))
+niche_results_flat <- readRDS(file.path(filter_dir, "blocked_breadth.rds"))
 
 ## ---- Run global filtering ----
-clstr_path <- "00_data/feature_clusters/clusters.fasta.clstr"
+clstr_path <- data_here("00_data", "feature_clusters", clade_name, "clusters.fasta.clstr")
 
 gene_cluster_df <- parse_cdhit_clstr_gene_map(clstr_path)
 
-# niche_results <- readRDS(data_here("00_data/model_output/", "niche_results_raw.rds"))
-
-globally_biased_list <- get_globally_biased_genes(niche_results)
+globally_biased_list <- get_globally_biased_genes(niche_results, IMPORTANCE_T)
 
 globally_biased_genes <- sort(unique(globally_biased_list$biased$gene))
 globally_potential_genes <- sort(unique(globally_biased_list$potential$gene))
@@ -810,47 +847,9 @@ niche_results_filtered$`Fecal`$combined_data %>% arrange(desc(mean_abs_shap)) %>
 ## ---- Add Cluster Info to Filtered Results ----
 niche_results_filtered_clusters <- lapply(niche_results_filtered, function(nr) {
   nr$combined_data <- nr$combined_data %>%
-    dplyr::left_join(updated_cluster_df %>% select(gene, aa_cluster, aa_length, longest_aa), by = "gene")
+    dplyr::left_join(gene_cluster_df %>% select(gene, aa_cluster, aa_length, longest_aa), by = "gene")
   nr
 })
-
-niche_results_filtered_clusters$Wound$combined_data %>% select(gene, aa_cluster, aa_length, longest_aa) %>% head(10)
-
-# ============================================================================
-# Check why certain genes are being removed by bias filtering
-# ============================================================================
-
-# Specifically looking at the CCON genes (as they were high importance before)
-
-# Define your genes of interest
-genes_of_interest <- c(
-  "group_225623", "group_365760", "group_225624", "group_366794", 
-  "group_220395", "group_369578", "group_778810", "group_661854", 
-  "group_225647", "group_712352", "group_746570", "group_712365", 
-  "group_661960", "group_464426", "group_752254", "group_662036", 
-  "group_731039", "group_680779"
-)
-
-# Filter globally_biased_list by these genes
-globally_biased_list_filtered <- list(
-  biased = globally_biased_list$biased %>% filter(gene %in% genes_of_interest),
-  potential = globally_biased_list$potential %>% filter(gene %in% genes_of_interest),
-  no = globally_biased_list$no %>% filter(gene %in% genes_of_interest)
-)
-
-# Due to biased genes
-#           gene      Biased_In_Niche
-#         <char>               <char>
-#1: group_225623       Bronchiectasis
-#2: group_225624       Bronchiectasis
-#3: group_225647                   CF
-#4: group_369578 Hospital Environment
-
-niche_results_flat %>%
-  filter(gene %in% genes_of_interest) %>%
-  arrange(gene, Env) %>%
-  filter(study_bias != "No") %>%
-  select(gene, Env, mean_abs_shap, study_bias, Consensus_Pres_Summary, breadth_present, breadth_absent, submitter_high, prop_high, submitter_second, prop_second, unevenness)
 
 # ============================================================================
 # Filter Genes that aren't "Broad" enough
@@ -868,22 +867,31 @@ total_genes_before <- combined_data %>% pull(gene) %>% unique() %>% length()
 # Identify genes to remove (fail breadth in ANY niche, either direction)
 genes_to_remove_breadth <- combined_data %>%
   filter(
+    importance_ok(mean_abs_shap, IMPORTANCE_T),
     (Consensus_Pres_Summary == "Presence_Expected" & breadth_present < 0.25) |
     (Consensus_Pres_Summary == "Absence_Expected" & breadth_absent < 0.25)
   ) %>%
   pull(gene) %>%
   unique()
 
+genes_below_threshold <- combined_data %>%
+  group_by(gene) %>%
+  summarise(important_somewhere = any(importance_ok(mean_abs_shap, IMPORTANCE_T)), .groups = "drop") %>%
+  filter(!important_somewhere) %>%
+  pull(gene)
+
+genes_removed_this_step <- union(genes_to_remove_breadth, genes_below_threshold)
+
 genes_to_keep <- combined_data %>%
-  filter(!gene %in% genes_to_remove_breadth) %>%
+  filter(!gene %in% genes_removed_this_step) %>%
   pull(gene) %>%
   unique()
 
 cat(sprintf("\n=== Breadth Filtering Summary ===\n"))
 cat(sprintf("Total genes before: %d\n", total_genes_before))
 cat(sprintf("Genes removed: %d (%.1f%%)\n", 
-            length(genes_to_remove_breadth), 
-            100*length(genes_to_remove_breadth)/total_genes_before))
+            length(genes_removed_this_step), 
+            100*length(genes_removed_this_step)/total_genes_before))
 cat(sprintf("Genes kept: %d (%.1f%%)\n\n", 
             length(genes_to_keep),
             100*length(genes_to_keep)/total_genes_before))
@@ -895,7 +903,8 @@ niche_results_filtered_breadth <- lapply(names(niche_results_filtered_clusters),
   
   # Remove phylogenetically biased genes
   nr$combined_data <- nr$combined_data %>%
-    filter(!gene %in% genes_to_remove_breadth)
+    filter(!gene %in% genes_removed_this_step) %>%
+    mutate(above_threshold = importance_ok(mean_abs_shap, IMPORTANCE_T))
   
   n_after <- nrow(nr$combined_data)
   n_removed <- n_before - n_after
@@ -909,90 +918,12 @@ niche_results_filtered_breadth <- lapply(names(niche_results_filtered_clusters),
 
 names(niche_results_filtered_breadth) <- names(niche_results_filtered_clusters)
 
-## ---- Sanity check after breadth filtering ----
-niche_results_filtered_breadth$`Pediatric CF`$combined_data %>% arrange(desc(mean_abs_shap)) %>% head(10)
-
-# ============================================================================
-# Identify Which Genes Are Removed and Why (by niche)
-# ============================================================================
-
-flat_niche_results_filtered_clusters <- lapply(names(niche_results_filtered_clusters), function(nm) {
-  niche_results_filtered_clusters[[nm]]$combined_data %>%
-    mutate(Env = nm, .after = gene)
-}) %>%
-  bind_rows()
-
-shap_importance_threshold <- 0.01  
-
-genes_failing_breadth <- flat_niche_results_filtered_clusters %>%
-  select(gene, Env, Consensus_Pres_Summary, mean_abs_shap, mean_shap_abs, mean_shap_pres, breadth_present, breadth_absent) %>%
-  mutate(
-    # Determine if fails WITHOUT threshold
-    fails_without_threshold = (
-      (Consensus_Pres_Summary == "Presence_Expected" & breadth_present < 0.25) |
-      (Consensus_Pres_Summary == "Absence_Expected" & breadth_absent < 0.25)
-    ),
-    
-    # Determine if fails WITH threshold
-    fails_with_threshold = (
-      mean_abs_shap >= shap_importance_threshold &  # Only if important
-      (
-        (Consensus_Pres_Summary == "Presence_Expected" & breadth_present < 0.25) |
-        (Consensus_Pres_Summary == "Absence_Expected" & breadth_absent < 0.25)
-      )
-    ),
-    
-    # Add failure reason for those that fail
-    failure_reason = case_when(
-      Consensus_Pres_Summary == "Presence_Expected" & breadth_present < 0.25 ~ 
-        sprintf("Presence_Expected but breadth_present=%.3f", breadth_present),
-      Consensus_Pres_Summary == "Absence_Expected" & breadth_absent < 0.25 ~ 
-        sprintf("Absence_Expected but breadth_absent=%.3f", breadth_absent),
-      TRUE ~ NA_character_
-    )
-  ) %>%
-  arrange(gene, Env)
-
-# ---- Summary statistics ----
-genes_removed_no_threshold <- genes_failing_breadth %>% 
-  filter(fails_without_threshold) %>% 
-  pull(gene) %>% 
-  unique()
-
-genes_removed_with_threshold <- genes_failing_breadth %>% 
-  filter(fails_with_threshold) %>% 
-  pull(gene) %>% 
-  unique()
-
-genes_spared_by_threshold <- setdiff(genes_removed_no_threshold, genes_removed_with_threshold)
-
-# ---- Look for some specific genes ----
-# yecS, accC (group_254688), and mexA (group_349871) all showed up in our last analysis (without strict filtering), why are they lost now?
-genes_to_check <- c("group_365760")
-
-cat("\n=== Your Specific Genes of Interest ===\n")
-cat("Which niches cause removal:\n")
-
-specific_genes_comparison <- genes_failing_breadth %>%
-  filter(gene %in% genes_to_check) %>%
-  select(gene, Env, mean_shap_abs, Consensus_Pres_Summary, breadth_present, breadth_absent, 
-         fails_without_threshold, fails_with_threshold, failure_reason) %>%
-  arrange(gene, Env) %>%
-  filter(fails_without_threshold == TRUE)
-
-print(specific_genes_comparison)
-print(specific_genes_removal)
-
-if (nrow(specific_genes_removal) == 0) {
-  cat("None of your genes of interest are being removed by breadth filtering!\n")
-}
-
 # ============================================================================
 # Export ALL genes, with "removed for" categories
 # ============================================================================
 
 ## ---- Track genes removed ----
-bias_filtered_genes <- genes_to_remove_bias  # From expanded_results_updated$biased
+bias_filtered_genes <- genes_to_remove  # biased genes plus cluster mates
 
 breadth_failed_genes <- genes_to_remove_breadth
 
@@ -1003,11 +934,13 @@ niche_results_all_failed_passed <- lapply(names(niche_results), function(nm) {
   # Add "Failed" column based on pre-calculated gene lists
   nr$combined_data <- nr$combined_data %>%
     mutate(
+      above_threshold = importance_ok(mean_abs_shap, IMPORTANCE_T),
       Failed = case_when(
         # If biased, mark as "Biased" (takes precedence)
         gene %in% bias_filtered_genes ~ "Biased",
         # If fails breadth
         gene %in% breadth_failed_genes ~ "Breadth",
+        gene %in% genes_below_threshold ~ "BelowThreshold",
         # Otherwise passes all filters
         TRUE ~ "No"
       )
@@ -1023,7 +956,7 @@ niche_results_all_failed_passed_flat <- lapply(names(niche_results_all_failed_pa
     mutate(Env = nm, .after = gene)
 }) %>% bind_rows()
 
-saveRDS(niche_results_all_failed_passed_flat, data_here("00_data/model_output/", "niche_results_all_failed_passed_flat.rds"))
+saveRDS(niche_results_all_failed_passed_flat, file.path(filter_dir, "niche_results_all_failed_passed_flat.rds"))
 
 # ============================================================================
 # Helper Function to Save Niche Results Filtered
@@ -1074,8 +1007,8 @@ save_niche_results <- function(niche_results_filtered,
 # Save Processed Niche Results Filtered
 # ============================================================================
 
-out_dir <- "00_data/model_output/Filtered_Features"
-rds_path <- "00_data/model_output/niche_results.rds"
+out_dir <- file.path(filter_dir, "Filtered_Features")
+rds_path <- file.path(filter_dir, "niche_results.rds")
 
 save_niche_results(
   niche_results_filtered = niche_results_filtered_breadth,

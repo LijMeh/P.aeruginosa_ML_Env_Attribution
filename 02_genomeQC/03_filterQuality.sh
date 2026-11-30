@@ -3,22 +3,33 @@
 # Script filters the downloaded genomes based on quality metrics from checkM
 # ============================================================================
 # This script takes the CheckM output and filters out genomes that do not 
-# meet the quality criteria.
+# meet the quality criteria (completeness >= 98, contamination <= 2,
+# contig N50 >= 100,000, at most 300 contigs).
+#
+# Requires: bc on PATH.
+# Environment: ENV_ATTRIBUTION_DATA = directory that contains 00_data/
+# Inputs:  CheckM output.tsv files in sub-folders of 00_data/Genome_Data/genomes/fna_files/
+#          (02_checkM.sh) and the genomes in .../fna_files/unfilt_genomes/
+# Outputs: 00_data/Genome_Data/genomes/fna_files/merged_checkM_output_Qualityfiltered.tsv
+#          00_data/Genome_Data/genomes/fna_files/filt_genomes/  genomes that passed
+# Run from the repository root:
+#   bash 02_genomeQC/03_filterQuality.sh
 # ============================================================================
 
 # ============================================================================
 # Set Paths 
 # ============================================================================
 
-input_path="/00_data/genomes/fna_files/"
-unfilt_directory="/00_data/genomes/fna_files/unfilt_genomes"
-target_directory="/00_data/genomes/fna_files/filt_genomes"
-tsv_file="/00_data/merged_checkM_output_Qualityfiltered.tsv"
+DATA_ROOT="${ENV_ATTRIBUTION_DATA:?Set ENV_ATTRIBUTION_DATA to the directory that contains 00_data}/00_data"
+input_path="$DATA_ROOT/Genome_Data/genomes/fna_files/"
+unfilt_directory="$DATA_ROOT/Genome_Data/genomes/fna_files/unfilt_genomes"
+target_directory="$DATA_ROOT/Genome_Data/genomes/fna_files/filt_genomes"
+tsv_file="${input_path}merged_checkM_output_Qualityfiltered.tsv"
 
 # ============================================================================
 # Merge and Filter CheckM Outputs
 # ============================================================================
-# This should work regardless of if you batched checkM or not.
+# Works whether or not CheckM was run in batches.
 
 # Initialize an empty file list
 file_list=()

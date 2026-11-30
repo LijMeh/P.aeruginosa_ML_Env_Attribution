@@ -2,22 +2,39 @@
 # Script to filter genome metadata for P. aeruginosa
 # ============================================================================
 # This script takes the metadata from NCBI datasets for P. aeruginosa and filters
-# it based on quality metrics and environment of isolation metadata. 
+# it based on quality metrics and environment of isolation metadata.
+#
+# Inputs (under $ENV_ATTRIBUTION_DATA/00_data/Genome_Data/):
+#   PA_30K_GenomeMetadata.tsv                 NCBI metadata (01_downloadGenomeMetadata.sh)
+#   curated_metadata.csv                      curated metadata supplied by the user, one row per genome. Required
+#                                             columns: Nucc_Acc (assembly accession, matched to Assembly.Accession)
+#                                             and Acute/non-acute (stage label; early-CF labels set Niche to early.CF)
+# Outputs:
+#   00_data/Model_Input/rawMetadata.csv       filtered metadata with one Niche per genome
+#   00_data/Genome_Data/assemblyAccessions.txt  assembly accessions, one per line
+# Filters: at most 300 contigs and contig N50 of at least 100,000.
+# Run from the repository root:
+#   python 01_metadataPrep/02_filterGenomeMetadata.py
 # ============================================================================
 
 # ============================================================================
 # Import Libraries 
 # ============================================================================
 
+import os
+from pathlib import Path
 import pandas as pd
 import matplotlib.pyplot as plt
+
+DATA_ROOT = Path(os.environ.get("ENV_ATTRIBUTION_DATA", ".")) / "00_data"
+(DATA_ROOT / "Model_Input").mkdir(parents=True, exist_ok=True)
 
 # ============================================================================
 # Load Data 
 # ============================================================================
 
 # Specify the path to the TSV file
-dat_tsv = "/00_data/PA_30K_GenomeMetadata.tsv"
+dat_tsv = DATA_ROOT / "Genome_Data" / "PA_30K_GenomeMetadata.tsv"
 
 # Load the TSV file into a DataFrame with tab as the delimiter
 dat = pd.read_csv(dat_tsv, sep='\t')
@@ -69,8 +86,8 @@ niche_mapping = {
     'Ocean': ['ocean', 'sea', 'submarine'],
     'Aquatic': ['water', 'pipe', 'river', 'spring', 'lilypad', 'puddle', 'saltern', 'pool', 'pond', 'stream'],
     'Waste.Water': ['runoff', 'pharma', 'waste', 'sewage', 'sludge'],
-    'Hospital.Enviornment': ['hospital'],
-    'Built.Enviornment': ['shower', 'kitchen', 'drain', 'sink', 'toilet', 'drinking', 'fountain', 'humidifier'],
+    'Hospital.Environment': ['hospital'],
+    'Built.Environment': ['shower', 'kitchen', 'drain', 'sink', 'toilet', 'drinking', 'fountain', 'humidifier'],
     'Terrestrial': ['soil', 'sand', 'dirt'],
     'Animal': ['animal', 'dog', 'cat', 'fish', 'dolphin', 'chicken', 'poultry', 'canine', 'pork', 'pig', 'veterinary'],
     'Plant': ['plant', 'root', 'rhizo', 'tree', 'pepper', 'tomato', 'potato', 'onion', 'leaf', 'fruit', 'lettuce'],
@@ -106,16 +123,19 @@ dat_passed.loc[:, 'Niche_HostDisease'] = dat_passed.apply(
                 if (new_value := determine_niche(row['Assembly.BioSample.Host.disease'])) not in [None, 'None']
                 else row['Niche_HostDisease'], axis=1)
 
-# Copy 'Niche_HostDisease' to a new column 'Niche', now that we know its a better representation of the niche
+# Copy 'Niche_HostDisease' (the host-disease based niche) to the column 'Niche'
 dat_passed.loc[:, 'Niche'] = dat_passed['Niche_HostDisease'] 
 
 # ============================================================================
 # Add Manually Curated Pediatric CF and Bronchiectasis Data
 # ============================================================================
 
-manualDat_csv = "/00_data/EarlyCFAndBronchiectasisMetadata.csv"
+manualDat_csv = DATA_ROOT / "Genome_Data" / "curated_metadata.csv"
 
 manualDat = pd.read_csv(manualDat_csv)
+
+# Join the manual table to the filtered genomes on the assembly accession (left join keeps genomes without a manual record)
+merged_data = dat_passed.merge(manualDat, left_on='Assembly.Accession', right_on='Nucc_Acc', how='left')
 
 # Drop the redundant 'Nucc_Acc' column from the merged dataframe
 merged_data.drop(columns=['Nucc_Acc'], inplace=True)
@@ -144,7 +164,7 @@ final_data = merged_data[merged_data['Niche'].notna() & (merged_data['Niche'] !=
 # ============================================================================
 
 # Export the final_data dataframe as a .csv file
-final_data.to_csv('rawMetadata.csv', index=False)
+final_data.to_csv(DATA_ROOT / "Model_Input" / "rawMetadata.csv", index=False)
 
 # Export the Assembly.Accession column as a .txt file with each accession on a new line
-final_data['Assembly.Accession'].to_csv('assemblyAccessions.txt', index=False, header=False)
+final_data['Assembly.Accession'].to_csv(DATA_ROOT / "Genome_Data" / "assemblyAccessions.txt", index=False, header=False)

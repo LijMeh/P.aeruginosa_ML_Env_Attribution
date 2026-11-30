@@ -4,6 +4,12 @@
 # ============================================================================
 # This script takes the fastANI output and identifies clones at a 99.99% ANI
 # threshold (based on Conrad et al. 2024, Nat Coms).
+#
+# Environment: ENV_ATTRIBUTION_DATA = directory that contains 00_data/
+# Input:   00_data/ANI_Clusters/fastANI_output/processed_merged_fastANI_output.csv
+# Output:  00_data/ANI_Clusters/fastANI_output/ANI_cluster_99.99_output.csv (Genome, Cluster)
+# Run from the repository root:
+#   bash 03_pangenomics/05_assignClones.sh
 # ============================================================================
 
 # ============================================================================
@@ -11,10 +17,11 @@
 # ============================================================================
 
 # Input fastANI output file
-fastani_output_file="/00_data/fastANI_output/processed_merged_fastANI_output.csv"
+DATA_ROOT="${ENV_ATTRIBUTION_DATA:?Set ENV_ATTRIBUTION_DATA to the directory that contains 00_data}/00_data"
+fastani_output_file="$DATA_ROOT/ANI_Clusters/fastANI_output/processed_merged_fastANI_output.csv"
 
 # Output path for filtered fastANI output
-filtered_fastani_output_path="/00_data/fastANI_output"
+filtered_fastani_output_path="$DATA_ROOT/ANI_Clusters/fastANI_output"
 
 # ============================================================================
 # Identify Clonal Groups
@@ -23,4 +30,4 @@ filtered_fastani_output_path="/00_data/fastANI_output"
 # ANI threshold to cluster
 ani=99.99 
 
-python 00_clusterANI.py -i "$fastani_output_file" -o "$filtered_fastani_output_path" -t "$ani"
+python 03_pangenomics/00_clusterANI.py -i "$fastani_output_file" -o "$filtered_fastani_output_path" -t "$ani" -p "${THREADS:-10}"

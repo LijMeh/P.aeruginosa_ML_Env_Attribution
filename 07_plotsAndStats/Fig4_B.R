@@ -1,143 +1,111 @@
 # ============================================================================
-# ---- Experimental Data PCA ----
+# Figure 4B: Phenotypes of the experimental strains by environment
+# ============================================================================
+# Elastase production, biofilm formation and growth rate of the 47 strains, one
+# panel per phenotype. Boxes show the median and interquartile range and dots
+# show individual strains. The p-value above each panel is from a phylogenetic
+# generalized least-squares test of environment (Benjamini-Hochberg adjusted
+# value in parentheses). Brackets mark pairwise differences between environments
+# with a Tukey-adjusted p < 0.05.
+#
+# Inputs (in 00_data/Figure_Processed_Data/Experimental_Phenotypes/):
+#   experimental_metadata.csv   one row per strain (treeNames, Env, phenotypes)
+#   experimental_tree.rds       phylogeny of the strains (used to select the 47 strains)
+#   pgls_env_tests.csv          phylogenetic test of environment per phenotype
+#   pgls_pairwise.csv           Tukey-adjusted pairwise contrasts per phenotype
+# Outputs (in the figure directory):
+#   Fig4B_phenotype_boxplots.png   6.6 x 3.1 in
 # ============================================================================
 
 # ---- Load Required Packages ----
-library(install.load)
-install_load("here")
+suppressPackageStartupMessages({
+  library(here)
+  library(dplyr)
+  library(readr)
+  library(ggplot2)
+  library(patchwork)
+})
 
-# ---- Load configuration and setup ----
+# ---- Load configuration ----
 source(here("00_R_configs", "config.R"))
-source(here("00_R_configs", "00_Setup.R"))
 source(here("00_R_configs", "00_color_palette.R"))
-source(here("00_R_configs", "00_functions.R"))
 
-# ---- Load Processed Data ----
-filtered_experimental_metadata <- readRDS(
-  data_here("00_data", "Figure_Processed_Data", "filtered_experimental_metadata.RDS")
-)
+# ---- Input and Output Paths ----
+input_dir <- data_here("00_data", "Figure_Processed_Data", "Experimental_Phenotypes")
+metadata_file <- file.path(input_dir, "experimental_metadata.csv")
+tree_file <- file.path(input_dir, "experimental_tree.rds")
+tests_file <- file.path(input_dir, "pgls_env_tests.csv")
+pairwise_file <- file.path(input_dir, "pgls_pairwise.csv")
+output_file <- fig_here("Fig4B_phenotype_boxplots.png")
 
-pca_res <- readRDS(
-  data_here("00_data", "Figure_Processed_Data", "pca_res_experimental_phenotypes.RDS")
-)
+# ---- Parameters ----
+phenotypes <- c("Elastase Production", "Biofilm Fraction", "Growth Rate")
+axis_labels <- c("Elastase production (A495/OD600)", "Biofilm fraction", "Growth rate (1/h)")
+group_labels <- c("CF", "Acute", "Environ.")
 
-# Create PCA data frame with grouping variables
-cols <- c("Elastase Production", "Biofilm Fraction", "Growth Rate")
-
-na_mask <- !is.na(rowSums(filtered_experimental_metadata[, cols]))
-pca_df <- data.frame(
-  pca_res$x,
-  Cluster = factor(filtered_experimental_metadata$cluster[na_mask]),
-  Env = filtered_experimental_metadata$Env[na_mask]
-) %>%
-  mutate(Env = recode(Env, "Non-CF Human Infection" = "Acute Human Infection"))
-
-# ---- Prepare PCA Loadings ----
-
-loadings_df <- data.frame(
-  Feature = c("Elastase Production", "Biofilm\nFraction", "Growth Rate"),
-  PC1 = pca_res$rotation[, 1],
-  PC2 = pca_res$rotation[, 2]
-)
-
-arrow_scale <- 3
-
-env_colors <- c(
-  "Cystic Fibrosis"                     = "#F3BA36",
-  "Acute Human Infection"  = "#B6502B",
-  "Environmental"            = "#9CA780"
-)
-
-var_explained <- (pca_res$sdev^2) / sum(pca_res$sdev^2)
-pc1_lab <- paste0("PC1 (", sprintf("%.1f", 100 * var_explained[1]), "%)")
-pc2_lab <- paste0("PC2 (", sprintf("%.1f", 100 * var_explained[2]), "%)")
-
-# ---- Plot PCA with Loadings ----
-
-p.PCA_Env_loadings <- ggplot(pca_df, aes(PC1, PC2, color = Env)) +
-  geom_point(size = 3) +
-  scale_color_manual(values = env_colors) +
-  theme_minimal() +
-  theme(legend.position = "none") +
-  xlim(-3, 4) +
-  ylim(-3, 4) +
-  labs(x = pc1_lab, y = pc2_lab) +
-  geom_segment(
-    data = loadings_df,
-    aes(x = 0, y = 0, xend = PC1 * arrow_scale, yend = PC2 * arrow_scale),
-    arrow = arrow(length = unit(0.2, "cm")), 
-    color = "black"
-  ) +
-    geom_text(
-    data = loadings_df,
-    aes(x = PC1 * arrow_scale * 1.1, y = PC2 * arrow_scale * 1.1, label = Feature),
-    color = "black", 
-    size = 4
-  )
-
-# ---- Save PCA Plot ----
-ggsave(
-  filename = data_here("00_data", "Figures", "Fig5_ExperimentalPCA_Env_Loadings_v3.png"),
-  plot = p.PCA_Env_loadings,
-  width = 5,
-  height = 5,
-  dpi = 300
-)
-
-# -----------------------------
-# 0) Build clean feature table
-# -----------------------------
-cols <- c("ecr.n", "cont.max.rate", "bfrac")
-
-feature_df <- filtered_experimental_metadata %>%
+# ---- Load Data ----
+tree <- readRDS(tree_file)
+strains <- read_csv(metadata_file, show_col_types = FALSE) %>%
   mutate(Env = recode(Env, "Non-CF Human Infection" = "Acute Human Infection")) %>%
-  select(Env, all_of(cols)) %>%
-  tidyr::drop_na()
-  
-# z-score features so effects are comparable
-feature_z <- feature_df %>%
-  mutate(across(all_of(cols), ~ as.numeric(scale(.x))))
+  filter(treeNames %in% tree$tip.label) %>%
+  select(treeNames, Env, all_of(phenotypes)) %>%
+  mutate(Env = factor(Env, names(experimental_colors)))
+stopifnot(nrow(strains) == 47, !anyNA(strains[phenotypes]))
 
-# ------------------------------------------------------
-# 1) Direct interpretation: env means per feature (z)
-# ------------------------------------------------------
-env_feature_summary <- feature_z %>%
-  pivot_longer(cols = all_of(cols), names_to = "Feature", values_to = "z_value") %>%
-  group_by(Env, Feature) %>%
-  summarise(
-    mean_z = mean(z_value),
-    sd_z = sd(z_value),
-    n = n(),
-    se_z = sd_z / sqrt(n),
-    .groups = "drop"
-  ) %>%
-  arrange(Feature, desc(mean_z))
+tests <- read_csv(tests_file, show_col_types = FALSE) %>%
+  filter(model == "lambda", !grepl("sqrt", phenotype))
+pairwise <- read_csv(pairwise_file, show_col_types = FALSE)
 
-env_feature_summary
-# Interpretation:
-# mean_z > 0 = that env tends higher-than-overall for that feature
-# mean_z < 0 = that env tends lower-than-overall
+environments <- names(experimental_colors)
+panel_titles <- setNames(sprintf("PGLS p = %.3f (BH %.3f)", tests$p, tests$p_BH_primary), tests$phenotype)
+counts <- table(strains$Env)
+x_labels <- setNames(sprintf("%s\n(n=%d)", group_labels, as.integer(counts[environments])), environments)
 
-# -------------------------------------------------------------------
-# 3) PCA-based env-feature association using loadings + env centroids
-# -------------------------------------------------------------------
-# Uses the first 2 PCs that your plot is based on.
+# ---- One Panel per Phenotype ----
+make_panel <- function(i) {
+  phenotype <- phenotypes[i]
+  top <- max(strains[[phenotype]])
+  value_range <- diff(range(strains[[phenotype]]))
 
-# loadings from PCA
-loadings_long <- as_tibble(pca_res$rotation[, 1:2], rownames = "Feature") %>%
-  rename(load_PC1 = PC1, load_PC2 = PC2)
+  # Brackets for pairwise contrasts with Tukey-adjusted p < 0.05
+  brackets <- pairwise %>%
+    filter(phenotype == !!phenotype, p.value < 0.05) %>%
+    mutate(
+      a = match(sub(" - .*", "", contrast), environments),
+      b = match(sub(".* - ", "", contrast), environments),
+      y = top + value_range * (.07 + .1 * row_number()),
+      label = sprintf("p = %.3f", p.value)
+    )
 
-# env centroids in PCA space
-pc_centroids <- pca_df %>%
-  group_by(Env) %>%
-  summarise(PC1 = mean(PC1), PC2 = mean(PC2), .groups = "drop")
+  bracket_layers <- if (nrow(brackets)) {
+    list(
+      geom_segment(data = brackets, aes(x = a, xend = b, y = y, yend = y), inherit.aes = FALSE, linewidth = .4),
+      geom_segment(data = brackets, aes(x = a, xend = a, y = y, yend = y - value_range * .03), inherit.aes = FALSE, linewidth = .4),
+      geom_segment(data = brackets, aes(x = b, xend = b, y = y, yend = y - value_range * .03), inherit.aes = FALSE, linewidth = .4),
+      geom_text(data = brackets, aes(x = (a + b) / 2, y = y, label = label), inherit.aes = FALSE, vjust = -.4, size = 2.6)
+    )
+  } else {
+    NULL
+  }
 
-# association score: projection of env centroid onto each feature loading
-pca_env_feature_assoc <- tidyr::crossing(pc_centroids, loadings_long) %>%
-  mutate(
-    assoc_score_PC1_PC2 = PC1 * load_PC1 + PC2 * load_PC2
-  ) %>%
-  arrange(Env, desc(assoc_score_PC1_PC2))
+  ggplot(strains, aes(x = Env, y = .data[[phenotype]], fill = Env)) +
+    bracket_layers +
+    geom_boxplot(aes(color = Env), alpha = .1, width = .6, outlier.shape = NA, linewidth = .6) +
+    geom_point(aes(color = Env), position = position_jitter(width = .12, height = 0, seed = 1), size = 1.4, alpha = .9) +
+    scale_fill_manual(values = experimental_colors, guide = "none") +
+    scale_color_manual(values = experimental_colors, guide = "none") +
+    scale_x_discrete(labels = x_labels) +
+    scale_y_continuous(expand = expansion(mult = c(.05, .14))) +
+    labs(x = NULL, y = axis_labels[i], title = panel_titles[[phenotype]]) +
+    theme_minimal(base_size = 8.5) +
+    theme(
+      plot.title = element_text(size = 7.5, hjust = 0),
+      panel.grid.minor = element_blank(),
+      panel.grid.major.x = element_blank()
+    )
+}
 
-pca_env_feature_assoc
-# Higher positive score => feature aligns more strongly with that env in PCA space.
+# ---- Combine and Save ----
+p.boxplots <- make_panel(1) | make_panel(2) | make_panel(3)
+
+ggsave(output_file, p.boxplots, width = 6.6, height = 7 / 2.25, dpi = 300, bg = "white")

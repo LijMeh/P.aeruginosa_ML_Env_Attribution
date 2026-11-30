@@ -1,26 +1,31 @@
-# Auto-detects computer and sets appropriate data path
-# This is a generic template - replace computer names and paths with your own
+# ============================================================================
+# Data and figure locations
+# ============================================================================
+# Every script reads its inputs through data_here() and writes its figures
+# through fig_here(). Set the two environment variables below (for example in
+# the .Renviron file of your home directory) or edit the fallback values in
+# this file.
+#
+#   ENV_ATTRIBUTION_DATA     directory that contains the 00_data/ folder
+#   ENV_ATTRIBUTION_FIGURES  directory that receives the figures
+#                            (default: <ENV_ATTRIBUTION_DATA>/figures)
+# ============================================================================
 
-computer_name <- Sys.info()["nodename"]
-
-if (computer_name == "personal-desktop") { # Home desktop
-  DATA_PATH <- "C:/Users/username/Cloud Storage/project_folder/data"
-
-} else if (computer_name == "personal-laptop") { # Personal laptop
-  DATA_PATH <- "C:/Users/username/Cloud Storage/project_folder/data"
-  
-} else if (computer_name == "work-computer") { # Work computer
-  DATA_PATH <- "C:/Users/username/Cloud Storage/project_folder/data"
-
-} else if (computer_name == "remote-server.domain.com") { # Remote server
-  DATA_PATH <- "/home/username/data/project_folder/"
-
-} else {
-  stop(paste("Unknown computer:", computer_name, 
-             "\nPlease add this computer's data path to config.R"))
+DATA_PATH <- Sys.getenv("ENV_ATTRIBUTION_DATA", unset = "path/to/data")
+if (!dir.exists(DATA_PATH)) {
+  stop("Data directory not found: ", DATA_PATH,
+       "\nSet ENV_ATTRIBUTION_DATA or edit DATA_PATH in 00_R_configs/config.R")
 }
 
-# Helper function to access data
+FIG_PATH <- Sys.getenv("ENV_ATTRIBUTION_FIGURES", unset = file.path(DATA_PATH, "figures"))
+
+# Helper functions to build paths inside the data and figure directories
 data_here <- function(...) {
   file.path(DATA_PATH, ...)
+}
+
+fig_here <- function(...) {
+  path <- file.path(FIG_PATH, ...)
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  path
 }

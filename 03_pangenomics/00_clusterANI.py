@@ -1,3 +1,16 @@
+"""Cluster genomes by pairwise ANI.
+
+Reads a pairwise fastANI table (CSV with columns Genome1, Genome2, ANI,
+Fragment_Matches, Total_Fragments), links every pair with ANI >= the threshold
+and writes the connected components as clusters.
+
+Output: <output_path>/ANI_cluster_<threshold>_output.csv (columns Genome, Cluster).
+Arguments: -i input CSV, -o output directory, -t ANI threshold (percent),
+-p number of threads.
+Run from the repository root, for example:
+  python 03_pangenomics/00_clusterANI.py -i <processed_merged_fastANI_output.csv> -o <output directory> -t 99.5 -p 10
+Requires: pandas, networkx, joblib.
+"""
 import pandas as pd
 import os
 import matplotlib.pyplot as plt
@@ -38,10 +51,6 @@ df['Genome2'] = df['Genome2'].apply(get_base_name)
 
 # Print the processed DataFrame
 print(df)
-
-# Optionally, save the processed DataFrame to a new file
-#output_file = os.path.join(args.output_path, 'processed_fastANI_output.csv')
-#df.to_csv(output_file, index=False)
 
 # Create a graph
 G = nx.Graph()
